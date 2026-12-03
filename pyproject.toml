@@ -3,7 +3,9 @@ name = "netie-control"
 version = "0.1.0"
 description = "Netie Control - operator shell. Plane 4. Displays and launches; holds no keys, decides no route."
 requires-python = ">=3.11"
-dependencies = ["fastapi>=0.110", "uvicorn[standard]>=0.27"]
+# PyJWT[crypto] (pulls in cryptography): RS256 check of the Cloudflare Access JWT,
+# ticket 3.1. Only used when CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD are both set.
+dependencies = ["fastapi>=0.110", "uvicorn[standard]>=0.27", "PyJWT[crypto]>=2.8"]
 
 [project.optional-dependencies]
 # ruff is pinned: a floating ruff turned CI red with no code change (RUF023).

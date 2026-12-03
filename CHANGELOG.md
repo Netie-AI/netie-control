@@ -1,3 +1,18 @@
+## 2026-12-03 - Cloudflare Access JWT guard at the origin, default off (ticket 3.1)
+
+AUTH CHANGE. `netie_control/access_guard.py`, pure ASGI, installed by
+`create_app()` only when BOTH `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` are
+set. Exactly one set raises `AccessConfigError` at startup (no half-on). On:
+every path except `/healthz` needs `Cf-Access-Jwt-Assertion`, RS256 against
+`https://<team>.cloudflareaccess.com/cdn-cgi/access/certs` (fixed URL, 600 s
+cache, fetch failure denies and says so), `aud` contains the AUD, `iss` is the
+team, exp/nbf with 30 s leeway. Denial is 403 text/plain with a reason; the
+token is never echoed. The four 405s still answer under a valid token. Off:
+not installed, `tests/golden/access_guard_off.json` (captured from main)
+asserts byte-identical responses. New dependency `PyJWT[crypto]` (adds
+`cryptography`). `tests/test_access_guard.py`: 35 tests, keys made at test
+time, certs from a stub. Nothing enabled anywhere.
+
 ## 2026-12-03 - container image, built and smoked, not published (ticket 1.1)
 
 `Dockerfile`: two stages on a digest-pinned `python:3.11.14-slim-bookworm`,
