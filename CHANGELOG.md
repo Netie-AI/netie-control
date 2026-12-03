@@ -1,3 +1,16 @@
+## 2026-12-03 - probes may reach configured hosts, and only those (ticket 2.1)
+
+Safety guard change, founder answer Q4 (3 Dec 15:20 MYT): read-only probes
+may reach the configured hosts. On the NAS, Cortex, OpenVault and Crew are
+Docker DNS peers, not loopback. A host outside loopback is probed only when
+it is the exact scheme, host and port of `NETIE_CORTEX_URL`,
+`NETIE_OPENVAULT_URL`, `NETIE_CREW_URL` or `NETIE_SIDECAR_URL`. No wildcard,
+no CIDR, no host from a request. KB and Control URLs do not widen it. A URL
+with userinfo is refused and named, the credential never echoed. A redirect
+passes the same guard or is not followed. Still GET only, same health paths,
+no auth headers. All env unset: payloads and HTML match main (golden test in
+`tests/test_nas_config.py`). Four 405s unchanged.
+
 ## 2026-09-24 - gzip + no-store, ops poll coalesced, load test, Pages imprint
 
 Built by a 4-builder / 4-skeptic workflow, integrated and fixed here.
