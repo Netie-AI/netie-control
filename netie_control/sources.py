@@ -184,15 +184,96 @@ def shared_read(ttl_s: float):
     return deco
 
 
+#: Base URL envs whose exact scheme, host and port may be probed off loopback.
+#: Founder answer Q4 (3 Dec): read-only probes may reach the configured hosts. On the
+#: NAS, Cortex, OpenVault and Crew are Docker DNS peers, not loopback. KB and Control's
+#: own URL are not on this list. No wildcard, no CIDR, no host from a request.
+PROBE_BASE_ENVS = (
+    "NETIE_CORTEX_URL",
+    "NETIE_OPENVAULT_URL",
+    "NETIE_CREW_URL",
+    "NETIE_SIDECAR_URL",
+)
+_NOT_A_PROXY = "Control only probes loopback (not an open proxy)"
+_USERINFO = "URL carries userinfo (user:pass@); refused, Control sends no credentials"
+
+
+def _origin(parsed: Any) -> tuple[str, str, int] | None:
+    """Exact scheme, host and port. None when the URL names no usable host."""
+    host = (parsed.hostname or "").lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if not host:
+        return None
+    return parsed.scheme, host, port or (443 if parsed.scheme == "https" else 80)
+
+
+def configured_probe_origins() -> frozenset[tuple[str, str, int]]:
+    """Origins named by PROBE_BASE_ENVS, read now. A base with userinfo or a wildcard adds none."""
+    out: set[tuple[str, str, int]] = set()
+    for name in PROBE_BASE_ENVS:
+        raw = os.environ.get(name, "").strip()
+        if not raw:
+            continue
+        parsed = urlparse(raw)
+        if parsed.scheme not in {"http", "https"} or "@" in parsed.netloc:
+            continue
+        if "*" in parsed.netloc:
+            continue
+        origin = _origin(parsed)
+        if origin is not None:
+            out.add(origin)
+    return frozenset(out)
+
+
+def _strip_userinfo(url: str) -> str:
+    parsed = urlparse(url)
+    return parsed._replace(netloc=parsed.netloc.rsplit("@", 1)[-1]).geturl()
+
+
+def probe_refusal(url: str) -> Reading | None:
+    """None when ``url`` may be probed. Otherwise the refusal, naming why.
+
+    Allowed: http(s) to loopback (any port, as before), or the exact scheme, host and
+    port of a configured base URL env. Everything else is refused before any socket.
+    """
+    parsed = urlparse(url)
+    if "@" in parsed.netloc:
+        return Reading.unreachable(_strip_userinfo(url), _USERINFO)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in {"http", "https"}:
+        return Reading.unreachable(url, _NOT_A_PROXY)
+    if host in LOOPBACK_HOSTS:
+        return None
+    origin = _origin(parsed)
+    if origin is not None and origin in configured_probe_origins():
+        return None
+    return Reading.unreachable(url, _NOT_A_PROXY)
+
+
+class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is a new probe. It passes the same guard or it is not followed."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        refused = probe_refusal(newurl)
+        if refused is not None:
+            raise urllib.error.URLError(f"redirect not followed: {refused.detail}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_PROBE_OPENER = urllib.request.build_opener(_GuardedRedirect)
+
+
 def loopback_get_json(url: str, timeout: float = 2.0) -> Reading:
     """GET JSON from loopback only. Off-box URLs are a refusal, not a fetch."""
-    parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme not in {"http", "https"} or host not in LOOPBACK_HOSTS:
-        return Reading.unreachable(url, "Control only probes loopback (not an open proxy)")
+    refused = probe_refusal(url)
+    if refused is not None:
+        return refused
     req = urllib.request.Request(url, method="GET", headers={"Accept": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _PROBE_OPENER.open(req, timeout=timeout) as resp:
             raw = resp.read(65536)
             status = getattr(resp, "status", 200)
             if status != 200:
@@ -213,10 +294,11 @@ def loopback_get_status(url: str, timeout: float = 2.0, read: int = 512) -> Read
     urllib.urlopen waits for the full payload; Crew `/` is ~48KB and that
     timed out. http.client + Connection: close is enough to know the host answers.
     """
+    refused = probe_refusal(url)
+    if refused is not None:
+        return refused
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
-    if parsed.scheme not in {"http", "https"} or host not in LOOPBACK_HOSTS:
-        return Reading.unreachable(url, "Control only probes loopback (not an open proxy)")
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     path = parsed.path or "/"
     if parsed.query:
@@ -737,13 +819,12 @@ _SKILL_ID = re.compile(r"^[A-Za-z]-\d{4}$")
 
 def loopback_get_text(url: str, timeout: float = 8.0, limit: int = 8000) -> Reading:
     """GET text from loopback only. Caps the body. Not a second registry."""
-    parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme not in {"http", "https"} or host not in LOOPBACK_HOSTS:
-        return Reading.unreachable(url, "Control only probes loopback (not an open proxy)")
+    refused = probe_refusal(url)
+    if refused is not None:
+        return refused
     req = urllib.request.Request(url, method="GET", headers={"Accept": "text/markdown, text/plain"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _PROBE_OPENER.open(req, timeout=timeout) as resp:
             raw = resp.read(limit)
             status = getattr(resp, "status", 200)
             if status != 200:

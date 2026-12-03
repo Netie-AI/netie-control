@@ -30,6 +30,7 @@ python -m pytest D:\NetieControl\tests -q
 | Build imprint | `/healthz` `build` = wheel imprint / git checkout (+dirty) / unimprinted. CI asserts exact commit |
 | Shared reads | N tabs = 1 gh scan (10s TTL) / 1 gate run / 1 CLAIMS read. `age_s` named. Unread never kept. Load test: 40 tabs = 4 gh calls |
 | HTTP | gzip (GET / 72 KB -> 17 KB). `/` and `/v1/*` `Cache-Control: no-store` |
+| Probe allowlist | Loopback, or the exact scheme+host+port of a configured Cortex/OpenVault/Crew/sidecar base env. No wildcard, no userinfo, no request host |
 
 ## Open next
 
