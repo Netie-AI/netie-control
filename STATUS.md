@@ -1,6 +1,6 @@
 # STATUS.md - Netie Control
 
-**Last updated:** 2026-09-23
+**Last updated:** 2026-12-03
 **Remote:** public https://github.com/Netie-AI/netie-control
 **Plane:** 4 - operator shell
 
@@ -30,6 +30,7 @@ python -m pytest D:\NetieControl\tests -q
 | Build imprint | `/healthz` `build` = wheel imprint / git checkout (+dirty) / unimprinted. CI asserts exact commit |
 | Shared reads | N tabs = 1 gh scan (10s TTL) / 1 gate run / 1 CLAIMS read. `age_s` named. Unread never kept. Load test: 40 tabs = 4 gh calls |
 | Image (1.1) | `Dockerfile` 2-stage, digest-pinned, UID/GID 1200. CI `image-smoke` builds + smokes, hardened too. Not published (1.2) |
+| Access guard (3.1) | Cloudflare Access JWT check, default OFF. On only with both `CF_ACCESS_*` env. Not enabled anywhere |
 | HTTP | gzip (GET / 72 KB -> 17 KB). `/` and `/v1/*` `Cache-Control: no-store` |
 
 ## Open next

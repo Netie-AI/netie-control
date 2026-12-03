@@ -26,7 +26,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.datastructures import MutableHeaders
 
-from netie_control import imprint, sources
+from netie_control import access_guard, imprint, sources
 from netie_control.render import render_page
 
 CONSTRUCTOR_SKIN_NAMES = frozenset({"index.html", "app.js", "styles.css", "engine.js", "README.md"})
@@ -482,6 +482,8 @@ def index() -> HTMLResponse:
 
 
 def create_app() -> FastAPI:
+    # Read first so a half-configured guard refuses before anything is built (no half-on).
+    access = access_guard.config_from_env()
     app = FastAPI(
         title="Netie Control",
         description="Operator shell. Displays and launches. Holds no keys, decides no route.",
@@ -506,6 +508,11 @@ def create_app() -> FastAPI:
     app.add_middleware(_NoStore)
     # GET / is ~72 KB of HTML and every tab polls JSON; compress anything over 1 KB.
     app.add_middleware(GZipMiddleware, minimum_size=1024)
+    if access is not None:
+        # Added last, so it is outermost: a denied request reaches no handler. Off means
+        # not installed at all, so responses stay byte-identical to the unguarded app.
+        host, aud = access
+        app.add_middleware(access_guard.AccessGuard, host=host, aud=aud)
     return app
 
 
