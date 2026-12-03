@@ -1,0 +1,24 @@
+# Build context for Dockerfile. The image needs pyproject.toml and netie_control/ only.
+.git
+.github
+.venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.ruff_cache
+dist
+build
+**/*.egg-info
+.env
+.env.*
+**/.env*
+**/*.pem
+**/*.key
+secrets
+tests
+docs
+_desk_probe.py
+# Written by the build stage from GIT_SHA. A local copy would claim a commit the image is not.
+netie_control/_imprint.json
+site
+data

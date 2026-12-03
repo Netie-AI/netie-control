@@ -1,3 +1,15 @@
+## 2026-12-03 - container image, built and smoked, not published (ticket 1.1)
+
+`Dockerfile`: two stages on a digest-pinned `python:3.11.14-slim-bookworm`,
+runs as UID/GID 1200, HEALTHCHECK reads `/healthz` and wants `plane` 4, no
+curl, no env baked. `.dockerignore` keeps `.git`, env files, keys, tests,
+docs and any local `_imprint.json` out of the context. CI `image-smoke`
+(needs lint-test and wheel, `contents: read`, no push) builds with the
+commit imprinted, checks uid/gid 1200, healthy within 60 s, `/healthz`
+commit, CSS, `is-unread`, the four 405s with owner, and a hardened run
+(`--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges`).
+`tests/test_image_shape.py` pins the shape. No app code changed.
+
 ## 2026-09-24 - gzip + no-store, ops poll coalesced, load test, Pages imprint
 
 Built by a 4-builder / 4-skeptic workflow, integrated and fixed here.
