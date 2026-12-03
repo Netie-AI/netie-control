@@ -64,3 +64,79 @@ jobs:
             code=$(curl -s -o /dev/null -w "%{http_code}" -X POST "localhost:8040$p")
             test "$code" = "405" || { echo "$p answered $code, want 405"; exit 1; }
           done
+
+  image-smoke:
+    # Build the container image, prove it runs as 1200:1200 and goes healthy, hardened too.
+    # Never published here: no registry login, no push (ticket 1.2 owns publishing).
+    needs: [lint-test, wheel]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build image (imprinted with this commit)
+        run: docker build --build-arg GIT_SHA="$(git rev-parse HEAD)" -t netie-control:ci .
+      - name: Smoke uid 1200, HEALTHCHECK, page and 405s
+        run: |
+          set -euo pipefail
+          image=netie-control:ci
+          uid="$(docker run --rm "$image" id -u | tr -d '[:space:]')"
+          gid="$(docker run --rm "$image" id -g | tr -d '[:space:]')"
+          echo "uid=${uid} gid=${gid}"
+          if [ "$uid" != "1200" ] || [ "$gid" != "1200" ]; then
+            echo "::error::expected uid/gid 1200, got ${uid}/${gid}"; exit 1
+          fi
+          docker run -d --name control-smoke -p 127.0.0.1:18040:8040 "$image"
+          status="none"
+          for _ in $(seq 1 30); do
+            status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' control-smoke)"
+            echo "health=${status}"
+            if [ "$status" = "healthy" ] || [ "$status" = "unhealthy" ]; then break; fi
+            sleep 2
+          done
+          if [ "$status" != "healthy" ]; then
+            docker logs control-smoke || true
+            echo "::error::not healthy within 60 s (last: ${status})"; exit 1
+          fi
+          base=http://127.0.0.1:18040
+          want="$(git rev-parse HEAD)"
+          curl -fsS "$base/healthz" > healthz.json
+          cat healthz.json; echo
+          python3 -c "import json,sys; h=json.load(open('healthz.json')); b=h['build']; sys.exit(0 if h['plane']==4 and b['commit']=='$want' and b['source']=='wheel imprint' else 'healthz mismatch: %r want $want' % h)"
+          code=$(curl -s -o page.html -w "%{http_code}" "$base/")
+          test "$code" = "200" || { echo "GET / answered $code, want 200"; exit 1; }
+          # No gh, claude or NETIE_ROOT in the image: board and fleet must name their absence.
+          grep -q "is-unread" page.html
+          if grep -q "body{background:#050506;color:#e7ebe2}" page.html; then
+            echo "page served fallback CSS: static/control.css missing from image"; exit 1
+          fi
+          for p in /v1/secrets /v1/route /v1/goal /v1/run; do
+            code=$(curl -s -o body.json -w "%{http_code}" -X POST "$base$p")
+            test "$code" = "405" || { echo "$p answered $code, want 405"; exit 1; }
+            python3 -c "import json,sys; b=json.load(open('body.json')); sys.exit(0 if b.get('owner') else '$p names no owner: %r' % b)"
+          done
+          echo "image size bytes: $(docker image inspect --format '{{.Size}}' "$image")"
+          docker stats --no-stream control-smoke
+      - name: Hardened run (read-only root, tmpfs /tmp, no caps, no-new-privileges)
+        run: |
+          set -euo pipefail
+          docker run -d --name control-hardened --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges netie-control:ci
+          status="none"
+          for _ in $(seq 1 30); do
+            status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' control-hardened)"
+            echo "hardened health=${status}"
+            if [ "$status" = "healthy" ] || [ "$status" = "unhealthy" ]; then break; fi
+            sleep 2
+          done
+          if [ "$status" != "healthy" ]; then
+            docker logs control-hardened || true
+            echo "::error::hardened container not healthy within 60 s (last: ${status})"; exit 1
+          fi
+          docker stats --no-stream control-hardened
+      - name: Remove smoke containers
+        if: always()
+        run: docker rm -f control-smoke control-hardened || true

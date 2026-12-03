@@ -29,6 +29,7 @@ python -m pytest D:\NetieControl\tests -q
 | Estate gate | Desk paints first. Live verdict `GET /v1/gate`. UNKNOWN until then |
 | Build imprint | `/healthz` `build` = wheel imprint / git checkout (+dirty) / unimprinted. CI asserts exact commit |
 | Shared reads | N tabs = 1 gh scan (10s TTL) / 1 gate run / 1 CLAIMS read. `age_s` named. Unread never kept. Load test: 40 tabs = 4 gh calls |
+| Image (1.1) | `Dockerfile` 2-stage, digest-pinned, UID/GID 1200. CI `image-smoke` builds + smokes, hardened too. Not published (1.2) |
 | HTTP | gzip (GET / 72 KB -> 17 KB). `/` and `/v1/*` `Cache-Control: no-store` |
 
 ## Open next
