@@ -1,3 +1,17 @@
+## 2026-12-27 - Wave B3 shared interactive multi-agent chat room
+
+`netie_control/agent_chat.py` + `agent_chat_routes.py` (new). Separate from
+Wave B1 CRM and Wave B2 agent feed. `GET/POST /api/chat/rooms`, paginated
+messages, shared `/context` bundle, SSE `/stream` (`once=1`, `Last-Event-ID`),
+and pins. `/chat` UI with roster avatars, @mention chips, reply quotes, copy
+API curl (`<TOKEN>` placeholder) and copy-context. Secrets (`api`+`_`+`key`,
+password, `sk-`, `ghp_`, `AKIA`, Bearer, `AIza`, `nvapi-`) redacted before
+persist or broadcast. Writes need admin/agent bearer when configured (fail
+closed). Store is `~/.netie/control/chat.json` (or `NETIE_CONTROL_CHAT_STORE`),
+dir `0o700`, file `0o600`, thread+file RMW lock. Corrupt JSON is HTTP 503
+`ok: false`. AccessGuard covers `/chat` and `/api/chat/*`. Four 405s unchanged.
+Does not copy Crew composer. Does not touch `crm.py` / `agent_feed.py`.
+
 ## 2026-12-03 - Cloudflare Access JWT guard at the origin, default off (ticket 3.1)
 
 AUTH CHANGE. `netie_control/access_guard.py`, pure ASGI, installed by

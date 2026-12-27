@@ -51,6 +51,10 @@ The iframe overlay is gone (F-0026). Display-and-launch holds.
 amendment merges, then chat routes to Cortex HTTP. 405s stay. Do not copy
 Crew HTML across (F-0026).
 
+**2026-12-27 Wave B3:** Control now hosts a *shared agent room* at `/chat`
+(`GET/POST /api/chat/*`). That is not Crew converse and not a composer copy.
+P-CTL-3 stays parked until NETIE.md says converse moves.
+
 ## P-CTL-4 - the estate gate is run as a subprocess
 
 `sources.estate_gate()` shells out to `estate_gate.py` in `D:\Netie`. That is a hard

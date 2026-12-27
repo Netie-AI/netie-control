@@ -38,6 +38,7 @@ that census onto GitHub Pages hourly. Converse is Crew `http://127.0.0.1:8020`.
 | Claim / comment | GitHub Issues + CLAIMS.json |
 | Run work | Cortex |
 | Talk | Crew `:8020` |
+| Shared room | Control `/chat` + `/api/chat` (Wave B3). Pull `GET /api/chat/rooms/{id}/context`. Not Crew converse |
 | Keys | OpenVault |
 
 A scale request ("fully automate", "1000 executors") is still this loop.
