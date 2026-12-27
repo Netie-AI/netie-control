@@ -1,3 +1,13 @@
+## 2026-12-27 - Wave B1 security review: destinations, store mode, RMW lock
+
+Invite destinations allow only http(s), no userinfo, and loopback / `.ts.net` /
+`.netie.ai` / `.trycloudflare.com` (or `NETIE_CONTROL_ALLOWED_HOSTS`). CRM
+store is owner-only (`0o600`) off world-readable `/tmp`; GET `/v1/crm/accounts`
+no longer returns a filesystem path. Account/invite writes hold one lock across
+read-modify-write. Corrupt `accounts`/`invites` is 503 `ok: false`. Gateway
+probes refuse HTTP 3xx. `expires_at` is ISO-8601 on write and expired-if-garbage
+on read. AccessGuard covers `/admin` `/v1/crm/*` `/v1/llm-routing` `/v1/invite/*`.
+
 ## 2026-12-27 - Wave B1 Admin CRM + shared LLM routing readiness
 
 Admin CRM (`/admin`, `/v1/crm/*`) persists customer/investor accounts, roles,

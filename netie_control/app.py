@@ -494,7 +494,7 @@ def v1_llm_routing(request: Request) -> dict[str, Any]:
 @router.get("/v1/crm/accounts")
 def v1_crm_accounts(request: Request) -> dict[str, Any]:
     crm.require_admin(request)
-    return {"ok": True, "accounts": crm.list_accounts(), "store": str(crm.crm_path())}
+    return {"ok": True, "accounts": crm.list_accounts()}
 
 
 @router.post("/v1/crm/accounts")

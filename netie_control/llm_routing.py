@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import Any
 
 from netie_control import sources
@@ -132,9 +133,11 @@ def _probe_gateway() -> dict[str, Any]:
     base = sources.openvault_base()
     health_url = f"{base}{GATEWAY_HEALTH_PATH}"
     shims_url = f"{base}{GATEWAY_SHIMS_PATH}"
+    # Never follow 3xx: a loopback 302 to another host/port is SSRF.
+    get_json = partial(sources.loopback_get_json, follow_redirects=False)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        health_f = pool.submit(sources.loopback_get_json, health_url, sources.OPENVAULT_USAGE_WAIT_S)
-        shims_f = pool.submit(sources.loopback_get_json, shims_url, sources.OPENVAULT_USAGE_WAIT_S)
+        health_f = pool.submit(get_json, health_url, sources.OPENVAULT_USAGE_WAIT_S)
+        shims_f = pool.submit(get_json, shims_url, sources.OPENVAULT_USAGE_WAIT_S)
         health = health_f.result()
         shims = shims_f.result()
     health_ok = bool(health.ok) and (health.data or {}).get("status") == "ok"

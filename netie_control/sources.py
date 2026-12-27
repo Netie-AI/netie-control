@@ -184,7 +184,18 @@ def shared_read(ttl_s: float):
     return deco
 
 
-def loopback_get_json(url: str, timeout: float = 2.0) -> Reading:
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse 3xx instead of following. A loopback 302 to another host/port is SSRF."""
+
+    def http_error_302(self, req: Any, fp: Any, code: int, msg: str, headers: Any) -> Any:
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def loopback_get_json(
+    url: str, timeout: float = 2.0, *, follow_redirects: bool = True
+) -> Reading:
     """GET JSON from loopback only. Off-box URLs are a refusal, not a fetch."""
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
@@ -192,7 +203,11 @@ def loopback_get_json(url: str, timeout: float = 2.0) -> Reading:
         return Reading.unreachable(url, "Control only probes loopback (not an open proxy)")
     req = urllib.request.Request(url, method="GET", headers={"Accept": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        if follow_redirects:
+            opener_cm = urllib.request.urlopen(req, timeout=timeout)
+        else:
+            opener_cm = urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout)
+        with opener_cm as resp:
             raw = resp.read(65536)
             status = getattr(resp, "status", 200)
             if status != 200:

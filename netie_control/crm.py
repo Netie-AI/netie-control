@@ -17,12 +17,13 @@ from __future__ import annotations
 import json
 import os
 import secrets
-import tempfile
 import threading
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn, TypeVar
+from urllib.parse import quote, urlparse
 
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse
@@ -34,6 +35,7 @@ from netie_control.render import _css, _esc
 
 ENV_ADMIN = "NETIE_CONTROL_ADMIN_TOKEN"
 ENV_CRM_PATH = "NETIE_CRM_PATH"
+ENV_ALLOWED_HOSTS = "NETIE_CONTROL_ALLOWED_HOSTS"
 ADMIN_HEADER = "x-netie-admin"
 MIN_ADMIN_LEN = 16
 INVITE_BYTES = 32
@@ -44,8 +46,13 @@ INVITE_KINDS = frozenset({"invite", "demo", "guest_trial"})
 INVITE_STATUSES = frozenset({"open", "used", "revoked", "expired"})
 GUEST_TRIAL_APPS = frozenset({"dms", "crew"})
 STORE_VERSION = 1
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+HOST_SUFFIXES = (".ts.net", ".netie.ai", ".trycloudflare.com")
+FILE_MODE = 0o600
+DIR_MODE = 0o700
 
 _LOCK = threading.Lock()
+_T = TypeVar("_T")
 
 
 def utc_now() -> str:
@@ -56,7 +63,86 @@ def crm_path() -> Path:
     raw = (os.environ.get(ENV_CRM_PATH) or "").strip()
     if raw:
         return Path(raw)
-    return Path(tempfile.gettempdir()) / "netie-control-crm.json"
+    return Path.home() / ".netie" / "control" / "crm.json"
+
+
+def _store_corrupt(why: str) -> NoReturn:
+    raise HTTPException(
+        status_code=503,
+        detail={"ok": False, "reason": why},
+    )
+
+
+def _ensure_private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path, DIR_MODE)
+    except OSError:
+        pass
+
+
+def _chmod_private(path: Path) -> None:
+    try:
+        os.chmod(path, FILE_MODE)
+    except OSError:
+        pass
+
+
+def _lock_fd(fd: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        if os.fstat(fd).st_size < 1:
+            os.write(fd, b"\0")
+            os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        return
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_EX)
+
+
+def _unlock_fd(fd: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        return
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _locked(fn: Callable[[dict[str, Any]], _T], *, write: bool) -> _T:
+    """Thread lock plus file lock. Writes only when write=True (full RMW)."""
+    with _LOCK:
+        path = crm_path()
+        _ensure_private_dir(path.parent)
+        lock_path = path.with_name(path.name + ".lock")
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, FILE_MODE)
+        _chmod_private(lock_path)
+        try:
+            _lock_fd(fd)
+            blob = _read_store(path)
+            result = fn(blob)
+            if write:
+                _write_store(path, blob)
+            return result
+        finally:
+            try:
+                _unlock_fd(fd)
+            finally:
+                os.close(fd)
+
+
+def mutate(fn: Callable[[dict[str, Any]], _T]) -> _T:
+    """One lock across the whole read-modify-write."""
+    return _locked(fn, write=True)
 
 
 def admin_configured() -> str:
@@ -129,48 +215,49 @@ def _read_store(path: Path) -> dict[str, Any]:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return empty_store()
-    except OSError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=f"CRM store unreadable at {path}: {exc}. Named absence, not an empty book.",
-        ) from None
+    except OSError:
+        _store_corrupt("CRM store unreadable. Named absence, not an empty book.")
     try:
         blob = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=f"CRM store is not JSON at {path}: {exc}. Named absence, not an empty book.",
-        ) from None
+    except json.JSONDecodeError:
+        _store_corrupt("CRM store is not JSON. Named absence, not an empty book.")
     if not isinstance(blob, dict):
-        raise HTTPException(status_code=503, detail="CRM store root must be an object.")
-    accounts = blob.get("accounts") if isinstance(blob.get("accounts"), list) else []
-    invites = blob.get("invites") if isinstance(blob.get("invites"), list) else []
-    return {"version": STORE_VERSION, "accounts": accounts, "invites": invites}
+        _store_corrupt("CRM store root must be an object.")
+    if "accounts" not in blob or not isinstance(blob.get("accounts"), list):
+        _store_corrupt("CRM store corrupt: accounts is not a list.")
+    if "invites" not in blob or not isinstance(blob.get("invites"), list):
+        _store_corrupt("CRM store corrupt: invites is not a list.")
+    return {
+        "version": STORE_VERSION,
+        "accounts": blob["accounts"],
+        "invites": blob["invites"],
+    }
 
 
 def _write_store(path: Path, blob: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _ensure_private_dir(path.parent)
     tmp = path.with_name(path.name + ".tmp")
-    payload = json.dumps(blob, indent=2, sort_keys=True)
+    payload = json.dumps(blob, indent=2, sort_keys=True).encode("utf-8")
+    fd = -1
     try:
-        tmp.write_text(payload, encoding="utf-8")
-        tmp.replace(path)
-    except OSError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=f"CRM store unwritable at {path}: {exc}. Named absence, not a silent skip.",
-        ) from None
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, FILE_MODE)
+        os.write(fd, payload)
+        os.fsync(fd)
+    except OSError:
+        _store_corrupt("CRM store unwritable. Named absence, not a silent skip.")
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    _chmod_private(tmp)
+    try:
+        os.replace(str(tmp), str(path))
+    except OSError:
+        _store_corrupt("CRM store unwritable. Named absence, not a silent skip.")
+    _chmod_private(path)
 
 
 def load() -> dict[str, Any]:
-    with _LOCK:
-        return _read_store(crm_path())
-
-
-def save(blob: dict[str, Any]) -> dict[str, Any]:
-    with _LOCK:
-        _write_store(crm_path(), blob)
-        return blob
+    return _locked(lambda blob: blob, write=False)
 
 
 def _new_id() -> str:
@@ -216,14 +303,74 @@ def public_invite(row: dict[str, Any], *, include_secret: bool) -> dict[str, Any
     return out
 
 
+def parse_expires_at(raw: str) -> datetime | None:
+    """None if empty. ValueError if unparseable. Never treat garbage as open."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    dt = datetime.fromisoformat(text)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
 def _invite_status(row: dict[str, Any]) -> str:
     status = str(row.get("status") or "open")
     if status in {"revoked", "used"}:
         return status
-    expires = str(row.get("expires_at") or "").strip()
-    if expires and expires < utc_now():
-        return "expired"
+    raw = str(row.get("expires_at") or "").strip()
+    if raw:
+        try:
+            exp = parse_expires_at(raw)
+        except (ValueError, TypeError):
+            return "expired"
+        if exp is not None and exp <= datetime.now(UTC):
+            return "expired"
     return status if status in INVITE_STATUSES else "open"
+
+
+def extra_allowed_hosts() -> frozenset[str]:
+    raw = (os.environ.get(ENV_ALLOWED_HOSTS) or "").strip()
+    if not raw:
+        return frozenset()
+    out: set[str] = set()
+    for part in raw.split(","):
+        host = part.strip().lower().rstrip(".")
+        if not host or "*" in host or "/" in host or "@" in host:
+            continue
+        out.add(host)
+    return frozenset(out)
+
+
+def destination_base_ok(url: str) -> tuple[bool, str]:
+    """http(s) only, no userinfo, loopback or suffix/allowlist hosts."""
+    text = (url or "").strip()
+    if not text or any(ch.isspace() for ch in text):
+        return False, "URL refused"
+    parsed = urlparse(text)
+    if parsed.scheme not in {"http", "https"}:
+        return False, f"scheme {parsed.scheme or 'missing'!r} refused"
+    if parsed.username is not None or parsed.password is not None or "@" in (parsed.netloc or ""):
+        return False, "userinfo refused"
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        return False, "host missing"
+    if host in LOOPBACK_HOSTS:
+        return True, ""
+    if host in extra_allowed_hosts():
+        return True, ""
+    if any(host.endswith(suffix) for suffix in HOST_SUFFIXES):
+        return True, ""
+    return False, "host not on the allowlist"
+
+
+def guest_href(base: str, token: str) -> str | None:
+    ok, _why = destination_base_ok(base)
+    if not ok:
+        return None
+    return f"{base.rstrip('/')}/guest-trial?invite={quote(token, safe='')}"
 
 
 def destinations_for(apps: list[str], token: str) -> list[dict[str, Any]]:
@@ -246,11 +393,25 @@ def destinations_for(apps: list[str], token: str) -> list[dict[str, Any]]:
                 }
             )
             continue
+        href = guest_href(url, token)
+        if href is None:
+            _, why = destination_base_ok(url)
+            rows.append(
+                {
+                    "app": app_id,
+                    "ok": False,
+                    "href": None,
+                    "detail": f"{app_id} destination refused ({why}). Unsafe URL omitted.",
+                    "carries_admin": False,
+                    "carries_ruma": False,
+                }
+            )
+            continue
         rows.append(
             {
                 "app": app_id,
                 "ok": True,
-                "href": f"{url}/guest-trial?invite={token}",
+                "href": href,
                 "detail": "guest trial link. App fetches a scoped OpenVault runtime credential itself.",
                 "carries_admin": False,
                 "carries_ruma": False,
@@ -292,52 +453,63 @@ def create_account(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
         "updated_at": now,
         "created_by": actor,
     }
-    blob = load()
-    blob["accounts"].append(row)
-    save(blob)
-    return public_account(row)
+
+    def _apply(blob: dict[str, Any]) -> dict[str, Any]:
+        blob["accounts"].append(row)
+        return public_account(row)
+
+    return mutate(_apply)
 
 
 def patch_account(account_id: str, payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
     refuse_credential_fields(payload)
-    blob = load()
-    found = None
-    for row in blob["accounts"]:
-        if isinstance(row, dict) and row.get("id") == account_id:
-            found = row
-            break
-    if found is None:
-        raise HTTPException(status_code=404, detail="account not found.")
-    if "name" in payload:
-        name = str(payload.get("name") or "").strip()
-        if not name or len(name) > 120:
-            raise HTTPException(status_code=400, detail="name is required (1-120 chars).")
-        found["name"] = name
-    if "kind" in payload:
-        kind = str(payload.get("kind") or "").strip().lower()
-        if kind not in ACCOUNT_KINDS:
-            raise HTTPException(status_code=400, detail=f"kind must be one of {sorted(ACCOUNT_KINDS)}.")
-        found["kind"] = kind
-    if "role" in payload:
-        role = str(payload.get("role") or "").strip().lower()
-        if role not in ACCOUNT_ROLES:
-            raise HTTPException(status_code=400, detail=f"role must be one of {sorted(ACCOUNT_ROLES)}.")
-        found["role"] = role
-    if "status" in payload:
-        status = str(payload.get("status") or "").strip().lower()
-        if status not in ACCOUNT_STATUSES:
-            raise HTTPException(status_code=400, detail=f"status must be one of {sorted(ACCOUNT_STATUSES)}.")
-        found["status"] = status
-    if "email" in payload:
-        found["email"] = str(payload.get("email") or "").strip()[:200]
-    if "notes" in payload:
-        found["notes"] = str(payload.get("notes") or "").strip()[:500]
-    if "apps" in payload:
-        found["apps"] = _parse_apps(payload.get("apps"))
-    found["updated_at"] = utc_now()
-    found["updated_by"] = actor
-    save(blob)
-    return public_account(found)
+
+    def _apply(blob: dict[str, Any]) -> dict[str, Any]:
+        found = None
+        for row in blob["accounts"]:
+            if isinstance(row, dict) and row.get("id") == account_id:
+                found = row
+                break
+        if found is None:
+            raise HTTPException(status_code=404, detail="account not found.")
+        if "name" in payload:
+            name = str(payload.get("name") or "").strip()
+            if not name or len(name) > 120:
+                raise HTTPException(status_code=400, detail="name is required (1-120 chars).")
+            found["name"] = name
+        if "kind" in payload:
+            kind = str(payload.get("kind") or "").strip().lower()
+            if kind not in ACCOUNT_KINDS:
+                raise HTTPException(
+                    status_code=400, detail=f"kind must be one of {sorted(ACCOUNT_KINDS)}."
+                )
+            found["kind"] = kind
+        if "role" in payload:
+            role = str(payload.get("role") or "").strip().lower()
+            if role not in ACCOUNT_ROLES:
+                raise HTTPException(
+                    status_code=400, detail=f"role must be one of {sorted(ACCOUNT_ROLES)}."
+                )
+            found["role"] = role
+        if "status" in payload:
+            status = str(payload.get("status") or "").strip().lower()
+            if status not in ACCOUNT_STATUSES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"status must be one of {sorted(ACCOUNT_STATUSES)}.",
+                )
+            found["status"] = status
+        if "email" in payload:
+            found["email"] = str(payload.get("email") or "").strip()[:200]
+        if "notes" in payload:
+            found["notes"] = str(payload.get("notes") or "").strip()[:500]
+        if "apps" in payload:
+            found["apps"] = _parse_apps(payload.get("apps"))
+        found["updated_at"] = utc_now()
+        found["updated_by"] = actor
+        return public_account(found)
+
+    return mutate(_apply)
 
 
 def _parse_apps(raw: Any) -> list[str]:
@@ -381,10 +553,15 @@ def create_invite(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
     if not apps:
         raise HTTPException(status_code=400, detail="apps is required.")
     account_id = str(payload.get("account_id") or "").strip() or None
-    if account_id:
-        ids = {row.get("id") for row in load()["accounts"] if isinstance(row, dict)}
-        if account_id not in ids:
-            raise HTTPException(status_code=400, detail="account_id does not match a stored account.")
+    raw_exp = str(payload.get("expires_at") or "").strip()
+    if raw_exp:
+        try:
+            parsed = parse_expires_at(raw_exp)
+        except (ValueError, TypeError):
+            raise HTTPException(
+                status_code=400, detail="expires_at must be an ISO-8601 timestamp."
+            ) from None
+        raw_exp = parsed.isoformat() if parsed is not None else ""
     now = utc_now()
     row = {
         "id": _new_id(),
@@ -393,31 +570,40 @@ def create_invite(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
         "apps": apps,
         "account_id": account_id,
         "status": "open",
-        "expires_at": str(payload.get("expires_at") or "").strip(),
+        "expires_at": raw_exp,
         "created_at": now,
         "updated_at": now,
         "created_by": actor,
     }
-    blob = load()
-    blob["invites"].append(row)
-    save(blob)
-    return public_invite(row, include_secret=True)
+
+    def _apply(blob: dict[str, Any]) -> dict[str, Any]:
+        if account_id:
+            ids = {r.get("id") for r in blob["accounts"] if isinstance(r, dict)}
+            if account_id not in ids:
+                raise HTTPException(
+                    status_code=400, detail="account_id does not match a stored account."
+                )
+        blob["invites"].append(row)
+        return public_invite(row, include_secret=True)
+
+    return mutate(_apply)
 
 
 def revoke_invite(invite_id: str, *, actor: str) -> dict[str, Any]:
-    blob = load()
-    found = None
-    for row in blob["invites"]:
-        if isinstance(row, dict) and row.get("id") == invite_id:
-            found = row
-            break
-    if found is None:
-        raise HTTPException(status_code=404, detail="invite not found.")
-    found["status"] = "revoked"
-    found["updated_at"] = utc_now()
-    found["updated_by"] = actor
-    save(blob)
-    return public_invite(found, include_secret=True)
+    def _apply(blob: dict[str, Any]) -> dict[str, Any]:
+        found = None
+        for row in blob["invites"]:
+            if isinstance(row, dict) and row.get("id") == invite_id:
+                found = row
+                break
+        if found is None:
+            raise HTTPException(status_code=404, detail="invite not found.")
+        found["status"] = "revoked"
+        found["updated_at"] = utc_now()
+        found["updated_by"] = actor
+        return public_invite(found, include_secret=True)
+
+    return mutate(_apply)
 
 
 def lookup_invite(token: str) -> dict[str, Any]:

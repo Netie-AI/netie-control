@@ -51,12 +51,12 @@ def test_gateway_unread_is_named_not_green(
     monkeypatch.setattr(
         sources,
         "loopback_get_json",
-        lambda url, timeout=1.5: Reading.unreachable(url, "test: vault down"),
+        lambda url, timeout=1.5, **_: Reading.unreachable(url, "test: vault down"),
     )
     monkeypatch.setattr(
         sources,
         "loopback_get_status",
-        lambda url, timeout=1.5: Reading.unreachable(url, "test: app down"),
+        lambda url, timeout=1.5, **_: Reading.unreachable(url, "test: app down"),
     )
     body = client.get("/v1/llm-routing", headers=_auth()).json()
     assert body["display_only"] is True
@@ -83,7 +83,7 @@ def test_gateway_unread_is_named_not_green(
 def test_gateway_ready_does_not_claim_a_route_choice(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def fake_json(url: str, timeout: float = 1.5) -> Reading:
+    def fake_json(url: str, timeout: float = 1.5, **_: object) -> Reading:
         if url.endswith("/api/healthz"):
             return Reading(
                 ok=True,
@@ -150,10 +150,10 @@ def test_probes_do_not_send_admin_or_ruma_headers(
     monkeypatch.setenv("NETIE_AIRGPT_URL", "http://127.0.0.1:8099")
     monkeypatch.setenv(crm.ENV_ADMIN, ADMIN)
 
-    def fake_json(url: str, timeout: float = 1.5) -> Reading:
+    def fake_json(url: str, timeout: float = 1.5, **_: object) -> Reading:
         return Reading.unreachable(url, "test: no live vault")
 
-    def fake_status(url: str, timeout: float = 1.5) -> Reading:
+    def fake_status(url: str, timeout: float = 1.5, **_: object) -> Reading:
         return Reading.unreachable(url, "test: no live app")
 
     monkeypatch.setattr(sources, "loopback_get_json", fake_json)
@@ -166,3 +166,59 @@ def test_probes_do_not_send_admin_or_ruma_headers(
     assert "Authorization" not in text
     assert "X-Netie-Admin" not in text
     assert "RUMA" not in text or "ruma_allowed" in text
+
+
+def test_gateway_probe_refuses_http_302_redirect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A loopback 302 to another port must not be followed (SSRF)."""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    stolen: dict[str, bool] = {"hit": False}
+
+    class Gateway(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{stolen_port}/stolen")
+            self.end_headers()
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            return
+
+    class Stolen(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            stolen["hit"] = True
+            body = json.dumps({"status": "ok", "service": "stolen"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            return
+
+    stolen_http = ThreadingHTTPServer(("127.0.0.1", 0), Stolen)
+    stolen_port = stolen_http.server_address[1]
+    gate_http = ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
+    gate_port = gate_http.server_address[1]
+    threads = [
+        threading.Thread(target=stolen_http.serve_forever, daemon=True),
+        threading.Thread(target=gate_http.serve_forever, daemon=True),
+    ]
+    for t in threads:
+        t.start()
+    try:
+        monkeypatch.setenv("NETIE_OPENVAULT_URL", f"http://127.0.0.1:{gate_port}")
+        blob = llm_routing.routing_status()
+        detail = (blob["gateway"]["health"].get("detail") or "").lower()
+        assert blob["gateway"]["ready"] is False
+        assert blob["gateway"]["unread"] is True
+        assert blob["gateway"]["health"]["live"] is False
+        assert "302" in detail or "redirect" in detail
+        assert stolen["hit"] is False
+    finally:
+        gate_http.shutdown()
+        stolen_http.shutdown()
