@@ -1438,6 +1438,7 @@ def render_page(state: dict[str, Any]) -> str:
 <a href="#runtime">Watchdog</a>
 <a href="/constructor/">Constructor</a>
 <a href="#vault">OpenVault</a>
+<a href="/admin">Admin CRM</a>
 <a href="#ship">Spaceship</a>
 <a href="#crew">Crew belt</a>
 <a href="#tools">Laptop tools</a>

@@ -2,7 +2,10 @@
 
 | Path | What |
 |---|---|
-| `netie_control/app.py` | FastAPI app. Routes, four 405 refusals, `GET /v1/contract` `GET /v1/coordinate` `GET /v1/belt` `GET /v1/fleet` `GET /v1/you` `GET /v1/pickup` `GET /v1/gate` `GET /v1/board` `GET /v1/ops` (15s poll) `GET /v1/pads` `GET /v1/sidecar` `GET /v1/plans` `GET /v1/prompts` `GET /v1/fetch` `GET /v1/launchers` display proxies, Constructor sketch at `/constructor/` (missing skin is HTML 503 unread). Wave B2 mounts `agent_feed_routes` at `GET /api/agent-feed` + SSE `/api/agent-feed/stream` (additive; no `crm.py` / `llm_routing.py`) |
+| `netie_control/app.py` | FastAPI app. Routes, four 405 refusals, `GET /v1/contract` `GET /v1/coordinate` `GET /v1/belt` `GET /v1/fleet` `GET /v1/you` `GET /v1/pickup` `GET /v1/gate` `GET /v1/board` `GET /v1/ops` (15s poll) `GET /v1/pads` `GET /v1/sidecar` `GET /v1/plans` `GET /v1/prompts` `GET /v1/fetch` `GET /v1/launchers` display proxies, Constructor sketch at `/constructor/` (missing skin is HTML 503 unread), Admin CRM at `/admin` + `/v1/crm/*` (bearer) + `GET /v1/llm-routing` (bearer) + `GET /v1/invite/{token}`. Wave B2 mounts `agent_feed_routes` at `GET /api/agent-feed` + SSE `/api/agent-feed/stream` |
+| `netie_control/crm.py` | Wave B1 Admin CRM. Accounts, roles/status, invite and DMS/Crew guest-trial links. JSON persist. Fail-closed admin bearer. Not AirGPT. |
+| `netie_control/llm_routing.py` | Wave B1 read-only OpenVault gateway readiness + NAS app tiles (AirGPT, DMS, Crew, ad-studio, Owner Console). Display only. No route choice. |
+| `docs/SHARED_LLM_ROUTING.md` | NAS app env/config contract: every app routes LLM calls through OpenVault (`OpenVault -> Gemini shim / Claude API / Claude shim`) |
 | `netie_control/agent_feed.py` | Wave B2 read-only aggregator. Allowlisted Crew `/crew/activity` `/crew/belt` `/crew/jobs` `/crew/runs` plus configured DMS. SSRF guard, redaction, partial feed + per-source health. Writes nothing. |
 | `netie_control/agent_feed_routes.py` | Wave B2 JSON snapshot + SSE. Display only. POST 405 (Wave C1 owns approve). Same AccessGuard as the rest of Control. |
 | `AGENTS.md` | Seating contract for Cursor, Claude Code, Grok Bot. Same clause as CLAUDE.md operator desk |
