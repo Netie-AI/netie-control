@@ -58,3 +58,12 @@ path to another repo, and it means Control cannot run anywhere but this machine.
 
 **Unlock:** the gate published as a library or a service. Not urgent - Control is a
 local operator shell today and the coupling is honest rather than hidden.
+
+## P-CTL-5 - Wave C1 approve/control on the live agent feed
+
+Wave B2 shipped a read-only timeline (`GET /api/agent-feed`, SSE, desk panel).
+Pending-approval count is display. POST `/api/agent-feed` answers 405.
+
+**Unlock:** Wave C1 ticket names the principal that may approve, and OpenVault
+still holds every credential. Until then Control must not grow an approve
+button, a POST confirm, or a run write.

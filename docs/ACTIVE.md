@@ -2,7 +2,9 @@
 
 | Path | What |
 |---|---|
-| `netie_control/app.py` | FastAPI app. Routes, four 405 refusals, `GET /v1/contract` `GET /v1/coordinate` `GET /v1/belt` `GET /v1/fleet` `GET /v1/you` `GET /v1/pickup` `GET /v1/gate` `GET /v1/board` `GET /v1/ops` (15s poll) `GET /v1/pads` `GET /v1/sidecar` `GET /v1/plans` `GET /v1/prompts` `GET /v1/fetch` `GET /v1/launchers` display proxies, Constructor sketch at `/constructor/` (missing skin is HTML 503 unread) |
+| `netie_control/app.py` | FastAPI app. Routes, four 405 refusals, `GET /v1/contract` `GET /v1/coordinate` `GET /v1/belt` `GET /v1/fleet` `GET /v1/you` `GET /v1/pickup` `GET /v1/gate` `GET /v1/board` `GET /v1/ops` (15s poll) `GET /v1/pads` `GET /v1/sidecar` `GET /v1/plans` `GET /v1/prompts` `GET /v1/fetch` `GET /v1/launchers` display proxies, Constructor sketch at `/constructor/` (missing skin is HTML 503 unread). Wave B2 mounts `agent_feed_routes` at `GET /api/agent-feed` + SSE `/api/agent-feed/stream` (additive; no `crm.py` / `llm_routing.py`) |
+| `netie_control/agent_feed.py` | Wave B2 read-only aggregator. Allowlisted Crew `/crew/activity` `/crew/belt` `/crew/jobs` `/crew/runs` plus configured DMS. SSRF guard, redaction, partial feed + per-source health. Writes nothing. |
+| `netie_control/agent_feed_routes.py` | Wave B2 JSON snapshot + SSE. Display only. POST 405 (Wave C1 owns approve). Same AccessGuard as the rest of Control. |
 | `AGENTS.md` | Seating contract for Cursor, Claude Code, Grok Bot. Same clause as CLAUDE.md operator desk |
 | `netie_control/sources.py` | Read-only readers. Every one returns real data or an explicit unreachable marker. Writes nothing. `shared_read` coalesces board (10s TTL), gate, pads, coordinate, ops, fleet, pickup, claims, runtime, and every loopback peer probe; reused readings carry `age_s`. Shared reads are per process: run one uvicorn worker, or each worker scans on its own |
 | `netie_control/render.py` | The operator page plus `public_board_page` for GitHub Pages. An unreachable source renders its reason, never an empty panel. Live hops use `readingJson` so HTTP 404 cannot paint as a quiet reading |
@@ -31,6 +33,7 @@
 | Claude pads | `claude agents --json` | subprocess, list only, timeout 4s. GET / and coordinate poll defer this. Live list is `GET /v1/pads`. Hung CLI named unread. Does not start Claude |
 | Desktop surfaces | process snapshot for Cursor / Claude / Grok Bot | present/absent only. Never start or kill |
 | Epic/ticket board | GitHub | `gh search issues --owner Netie-AI` (allow/deny regex) plus completed/PRs/Actions. Live list `GET /v1/board`. `GET /v1/ops` 15s poll. Public Pages hourly at `https://netie-ai.github.io/netie-control/`. Pickup overlay 1.5s. Truncation named. Control does not assign |
+| Live agent feed | Crew + DMS | Control `GET /api/agent-feed` and SSE `/api/agent-feed/stream`. Origins from `NETIE_CREW_URL` / `NETIE_DMS_URL` (loopback always). Fixed paths. Query never picks a host. Unread source is a named badge, never green. Control does not approve |
 
 ## Does not exist yet
 

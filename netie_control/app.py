@@ -26,7 +26,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.datastructures import MutableHeaders
 
-from netie_control import access_guard, imprint, sources
+from netie_control import access_guard, agent_feed_routes, imprint, sources
 from netie_control.render import render_page
 
 CONSTRUCTOR_SKIN_NAMES = frozenset({"index.html", "app.js", "styles.css", "engine.js", "README.md"})
@@ -490,6 +490,7 @@ def create_app() -> FastAPI:
         version="0.1.0",
     )
     app.include_router(router)
+    app.include_router(agent_feed_routes.router)
 
     for path in FORBIDDEN:
         def _make(p: str):
@@ -530,7 +531,7 @@ class _NoStore:
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         path = scope.get("path", "") if scope["type"] == "http" else ""
-        if path != "/" and not path.startswith("/v1/"):
+        if path != "/" and not path.startswith("/v1/") and not path.startswith("/api/agent-feed"):
             await self.app(scope, receive, send)
             return
 

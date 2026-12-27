@@ -1,3 +1,19 @@
+## 2026-12-27 - Wave B2 live agent activity feed (read-only)
+
+`netie_control/agent_feed.py` + `agent_feed_routes.py`. Dedicated modules so
+Wave B1 `crm.py` / `llm_routing.py` stay untouched. `GET /api/agent-feed`
+JSON snapshot and `GET /api/agent-feed/stream` SSE, same AccessGuard as the
+rest of Control. Desk panel filters by source/status, EventSource with 5s
+poll fallback, pending-approvals count as read-only preview. Approve/control
+stays Wave C1 (POST on the feed is 405).
+
+Probes Crew `/crew/activity` `/crew/belt` `/crew/jobs` `/crew/runs` and, when
+`NETIE_DMS_URL` is set, DMS `/api/runs`. Origins from env bases + loopback.
+Query/body never pick a host. Userinfo refused and stripped. Redirects re-run
+the guard. Offline/timeout sources return a partial timeline plus an unread
+or unconfigured badge (R-0011). Token-shaped fields redacted. No keys.
+Four 405s unchanged.
+
 ## 2026-12-03 - Cloudflare Access JWT guard at the origin, default off (ticket 3.1)
 
 AUTH CHANGE. `netie_control/access_guard.py`, pure ASGI, installed by

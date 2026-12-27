@@ -264,6 +264,31 @@ a:hover { text-decoration: underline; }
 }
 .strip__cell.is-absent b { color: var(--warn); }
 
+.feed-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.7rem;
+  margin: 0 0 0.45rem;
+  font-size: 0.78rem;
+}
+.feed-toolbar select {
+  background: var(--rk-panel);
+  border: 1px solid var(--rk-hairline);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  padding: 0.2rem 0.4rem;
+}
+.feed-pending { color: var(--warn); font-weight: 600; }
+#feed { max-height: 18rem; overflow: auto; }
+#feedBody { min-height: 4rem; }
+.feed-row .feed-ts {
+  color: var(--faint);
+  font-size: 0.68rem;
+  font-family: var(--font-mono);
+}
+#feedHealth { margin: 0; }
+
 .work-list { display: flex; flex-direction: column; gap: 0.35rem; margin-top: 0.55rem; }
 .work-row {
   display: grid;
