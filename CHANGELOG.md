@@ -21,6 +21,47 @@ dir `0o700`, file `0o600`, thread+file RMW lock. Corrupt JSON is HTTP 503
 `ok: false`. AccessGuard covers `/chat` and `/api/chat/*`. Four 405s unchanged.
 Does not copy Crew composer. Does not touch `crm.py` / `agent_feed.py`.
 
+## 2026-12-27 - Wave B2 live agent activity feed (read-only)
+
+`netie_control/agent_feed.py` + `agent_feed_routes.py`. Dedicated modules so
+Wave B1 `crm.py` / `llm_routing.py` stay untouched. `GET /api/agent-feed`
+JSON snapshot and `GET /api/agent-feed/stream` SSE, same AccessGuard as the
+rest of Control. Desk panel filters by source/status, EventSource with 5s
+poll fallback, pending-approvals count as read-only preview. Approve/control
+stays Wave C1 (POST on the feed is 405).
+
+Probes Crew `/crew/activity` `/crew/belt` `/crew/jobs` `/crew/runs` and, when
+`NETIE_DMS_URL` is set, DMS `/api/runs`. Origins from env bases + loopback.
+Query/body never pick a host. Userinfo refused and stripped. Feed probes use
+http.client so any 3xx is unread (loopback 302 to another port is not
+followed). Offline/timeout sources return a partial timeline plus an unread
+or unconfigured badge (R-0011). Token-shaped fields and inline
+api_key/password/AWS/Google/sk-/nvapi-/Slack/GitHub strings redacted. Filter
+change closes and reconnects EventSource; stale SSE frames are dropped.
+Four 405s unchanged.
+
+## 2026-12-27 - Wave B1 security review: destinations, store mode, RMW lock
+
+Invite destinations allow only http(s), no userinfo, and loopback / `.ts.net` /
+`.netie.ai` / `.trycloudflare.com` (or `NETIE_CONTROL_ALLOWED_HOSTS`). CRM
+store is owner-only (`0o600`) off world-readable `/tmp`; GET `/v1/crm/accounts`
+no longer returns a filesystem path. Account/invite writes hold one lock across
+read-modify-write. Corrupt `accounts`/`invites` is 503 `ok: false`. Gateway
+probes refuse HTTP 3xx. `expires_at` is ISO-8601 on write and expired-if-garbage
+on read. AccessGuard covers `/admin` `/v1/crm/*` `/v1/llm-routing` `/v1/invite/*`.
+
+## 2026-12-27 - Wave B1 Admin CRM + shared LLM routing readiness
+
+Admin CRM (`/admin`, `/v1/crm/*`) persists customer/investor accounts, roles,
+status, and invite/demo/guest-trial links (DMS and Crew) with audit timestamps.
+Fail-closed: unset `NETIE_CONTROL_ADMIN_TOKEN` answers 401. AirGPT stays a
+user app tile, not the CRM. `netie_control/llm_routing.py` plus
+`docs/SHARED_LLM_ROUTING.md` show the OpenVault gateway chain
+(OpenVault -> Gemini shim / Claude API / Claude shim) and tile health.
+Control still holds no keys, never uses a RUMA credential, never forwards an
+OpenVault admin credential to DMS or guests, and the four 405s are unchanged.
+Wave B2 `netie_control/agent_feed.py` is not this change.
+
 ## 2026-12-03 - Cloudflare Access JWT guard at the origin, default off (ticket 3.1)
 
 AUTH CHANGE. `netie_control/access_guard.py`, pure ASGI, installed by

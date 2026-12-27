@@ -419,10 +419,23 @@ def test_default_store_path_is_private_home_not_tmp() -> None:
     assert "/tmp" not in str(path)
 
 
-def test_no_wave_b1_or_b2_modules_touched() -> None:
+def test_wave_b1_and_b2_modules_stay_separate() -> None:
+    """B1/B2 files exist on main. Chat must not import or reimplement them."""
     root = Path(__file__).resolve().parents[1] / "netie_control"
     for name in ("agent_feed.py", "agent_feed_routes.py", "crm.py", "llm_routing.py"):
-        assert not (root / name).exists()
+        assert (root / name).is_file()
+    chat = (root / "agent_chat.py").read_text(encoding="utf-8")
+    routes = (root / "agent_chat_routes.py").read_text(encoding="utf-8")
+    for blob in (chat, routes):
+        assert "from netie_control import crm" not in blob
+        assert "from netie_control import agent_feed" not in blob
+        assert "from netie_control import llm_routing" not in blob
+        assert "/v1/crm/" not in blob
+        assert "/api/agent-feed" not in blob
+    crm_src = (root / "crm.py").read_text(encoding="utf-8")
+    feed_src = (root / "agent_feed.py").read_text(encoding="utf-8")
+    assert "/api/chat" not in crm_src
+    assert "/api/chat" not in feed_src
 
 
 def test_reads_fail_closed_when_bearer_configured(

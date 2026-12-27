@@ -238,6 +238,17 @@ def test_on_root_and_unknown_routes_guarded(on: TestClient) -> None:
         assert on.get(path).status_code == 403, path
 
 
+def test_on_wave_b1_admin_routes_are_guarded(on: TestClient) -> None:
+    tok = _token()
+    paths = ("/admin", "/v1/crm/accounts", "/v1/llm-routing", "/v1/invite/preview-token")
+    for path in paths:
+        denied = on.get(path)
+        assert denied.status_code == 403, path
+        assert "Forbidden" in denied.text
+        through = on.get(path, headers=_hdr(tok))
+        assert through.status_code != 403, path
+
+
 @pytest.mark.parametrize("path", sorted(FORBIDDEN))
 def test_on_forbidden_routes_still_405_under_valid_token(on: TestClient, path: str) -> None:
     for verb in ("get", "post", "delete"):
