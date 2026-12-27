@@ -146,7 +146,8 @@ def _write_refused(path: str) -> JSONResponse:
     methods=["POST", "PUT", "PATCH", "DELETE"],
     include_in_schema=False,
 )
-def nas_health_write_refused() -> JSONResponse:
+def nas_health_write_refused(request: Request) -> JSONResponse:
+    crm.require_admin(request)
     return _write_refused("/api/ops/nas-health")
 
 
@@ -155,8 +156,9 @@ def nas_health_write_refused() -> JSONResponse:
     methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     include_in_schema=False,
 )
-def nas_restart_absent() -> JSONResponse:
+def nas_restart_absent(request: Request) -> JSONResponse:
     """There is no restart surface. 404 names the decision so it cannot silently appear."""
+    crm.require_admin(request)
     return JSONResponse(
         status_code=404,
         content={
@@ -213,8 +215,9 @@ def render_ops_health_html(policies: dict[str, Any], nas: dict[str, Any]) -> str
 <div class="app"><main class="stage" style="padding:1.25rem">
 <p class="rail__wordmark">Netie Control<small>Wave C2 · owner only</small></p>
 <h1>Ops health</h1>
-<p>OpenVault is the sole vault and the sole runtime router. Control displays
-policy and spend caps. <code>/v1/route</code> stays 405. RUMA is off-limits.</p>
+<p>OpenVault is the sole vault and the sole runtime router. Control stores
+owner policy and caps Control probe spend; OpenVault enforces the same caps
+on live <code>/v1/infer</code>. <code>/v1/route</code> stays 405. RUMA is off-limits.</p>
 <p class="absent">NAS health is GET only. Control never restarts OpenVault
 <code>:5000</code> or Crew <code>:8020</code>.</p>
 <div class="panel" id="llm-policies">
@@ -241,18 +244,8 @@ with a strict daily and session cap.</p>
 
 @router.get("/ops/health", response_class=HTMLResponse)
 def ops_health_page(request: Request) -> HTMLResponse:
-    if len(crm.admin_configured()) < crm.MIN_ADMIN_LEN:
-        body = (
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-            f"<title>Ops health off</title><style>{_css()}</style></head><body>"
-            '<div class="app"><main class="stage" style="padding:1.25rem">'
-            "<h1>Ops health</h1>"
-            '<p class="absent">Owner ops is off until NETIE_CONTROL_ADMIN_TOKEN is set '
-            f"(min {crm.MIN_ADMIN_LEN} chars). Control does not ship an open admin surface.</p>"
-            '<p><a class="btn btn-ghost" href="/">Back to operator desk</a></p>'
-            "</main></div></body></html>"
-        )
-        return HTMLResponse(body, status_code=401, headers={"Cache-Control": "no-store"})
+    """Owner HTML. require_admin first: no policy/NAS data and no probes without a bearer."""
+    crm.require_admin(request)
     policies = llm_policy.list_policies()
     nas = nas_health.collect()
     return HTMLResponse(

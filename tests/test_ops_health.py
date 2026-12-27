@@ -61,6 +61,7 @@ def client() -> TestClient:
 def test_ops_requires_admin_bearer(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     assert client.get("/api/ops/llm-policies").status_code == 401
     assert client.get("/api/ops/nas-health").status_code == 401
+    assert client.get("/ops/health").status_code == 401
     assert client.get("/api/ops/llm-policies", headers=_auth()).status_code == 200
     monkeypatch.delenv(crm.ENV_ADMIN, raising=False)
     off = TestClient(create_app())
@@ -78,7 +79,7 @@ def test_list_policies_and_nav(client: TestClient) -> None:
     desk = client.get("/").text
     assert 'href="/ops/health">Ops health</a>' in desk
     assert "<form" not in desk.lower()
-    page = client.get("/ops/health").text
+    page = client.get("/ops/health", headers=_auth()).text
     assert "guest-trial" in page
     assert "NAS app health" in page
     assert "RUMA" in page
@@ -86,7 +87,7 @@ def test_list_policies_and_nav(client: TestClient) -> None:
     assert ":8020" in page
     assert "<form" not in page.lower()
     assert page.lower().count("restart") >= 1
-    assert client.get("/ops/health").headers.get("cache-control") == "no-store"
+    assert client.get("/ops/health", headers=_auth()).headers.get("cache-control") == "no-store"
 
 
 def test_put_policy_guest_cap_and_claude_first(client: TestClient) -> None:
@@ -107,6 +108,33 @@ def test_put_policy_guest_cap_and_claude_first(client: TestClient) -> None:
     assert pol["primary"] == "claude"
     assert pol["fallback"] == "none"
     assert pol["daily_spend_cap_usd"] == 7
+
+
+def test_api_rejects_nonfinite_and_bool_spend_caps(client: TestClient) -> None:
+    before = client.get("/api/ops/llm-policies/dms", headers=_auth()).json()["policy"][
+        "daily_spend_cap_usd"
+    ]
+    for value in ("NaN", "inf", "-inf", True, False):
+        r = client.put(
+            "/api/ops/llm-policies/dms",
+            headers=_auth(),
+            json={"daily_spend_cap_usd": value},
+        )
+        assert r.status_code == 400, value
+        assert r.json()["code"] == "spend_cap_invalid"
+        after = client.get("/api/ops/llm-policies/dms", headers=_auth()).json()["policy"]
+        assert after["daily_spend_cap_usd"] == before
+
+
+def test_api_ruma_homoglyphs_are_403(client: TestClient) -> None:
+    for notes in ("\uff52\uff55\uff4d\uff41", "rum\u0430", "ru\u200bma"):
+        r = client.put(
+            "/api/ops/llm-policies/dms",
+            headers=_auth(),
+            json={"notes": notes},
+        )
+        assert r.status_code == 403, notes
+        assert r.json()["code"] == "ruma_forbidden"
 
 
 def test_ruma_bind_is_http_403_and_logged(
@@ -257,6 +285,52 @@ def test_nas_health_aggregation_and_ssrf_query(client: TestClient) -> None:
     assert client.get("/api/ops/nas-health", headers=_auth()).headers.get(
         "cache-control"
     ) == "no-store"
+
+
+def test_unauth_ops_health_does_not_leak_or_probe(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = {"n": 0}
+
+    def fake_collect(*_a: object, **_k: object) -> dict:
+        calls["n"] += 1
+        return {
+            "ok": True,
+            "display_only": True,
+            "read_only": True,
+            "mutates": False,
+            "aggregate": "healthy",
+            "targets": [],
+            "rule": "",
+        }
+
+    monkeypatch.setattr(nas_health, "collect", fake_collect)
+    r = client.get("/ops/health")
+    assert r.status_code == 401
+    text = r.text.lower()
+    assert "guest-trial" not in text
+    assert "crew-preview" not in text
+    assert "8800" not in text
+    assert "8310" not in text
+    assert "8311" not in text
+    assert "8320" not in text
+    assert "127.0.0.1:5000" not in text
+    assert "127.0.0.1:8020" not in text
+    assert calls["n"] == 0
+    ok = client.get("/ops/health", headers=_auth())
+    assert ok.status_code == 200
+    assert calls["n"] == 1
+    assert "guest-trial" in ok.text
+
+
+def test_unauth_write_and_restart_refusals_are_401_before_405(client: TestClient) -> None:
+    assert client.post("/api/ops/nas-health", json={}).status_code == 401
+    assert client.put("/api/ops/nas-health", json={}).status_code == 401
+    assert client.patch("/api/ops/nas-health", json={}).status_code == 401
+    assert client.delete("/api/ops/nas-health").status_code == 401
+    assert client.get("/api/ops/nas-restart").status_code == 401
+    assert client.post("/api/ops/nas-restart", json={"port": 5000}).status_code == 401
+    assert client.put("/api/ops/nas-restart", json={}).status_code == 401
 
 
 def test_nas_health_is_get_only_and_restart_does_not_exist(client: TestClient) -> None:

@@ -1,12 +1,15 @@
 """OpenVault shared-platform LLM routing policies and spend caps. Wave C2.
 
-Control stores owner-facing policy records (app, primary, fallback, caps).
-OpenVault is the sole vault and the sole runtime router. Control does not
-hold provider credentials, does not choose a live route (/v1/route stays 405),
-and never binds, selects, or probes a RUMA profile.
+Control stores owner-facing policy records (app, primary, fallback, caps) and
+enforces those caps on Control's own `POST /api/ops/llm-probe` budget. OpenVault
+is the sole vault and the sole runtime router: it enforces spend caps on live
+`/v1/infer` traffic from DMS, Crew, and guest apps. Control does not hold
+provider credentials, does not choose a live route (/v1/route stays 405), and
+never binds, selects, or probes a RUMA profile.
 
-Probe POSTs go to OpenVault `{OPENVAULT_BASE_URL}/api/probe` (mockable).
-Control never POSTs `/v1/infer`.
+Probe POSTs go to OpenVault `{OPENVAULT_BASE_URL}/api/probe` (mockable) and
+include the policy caps so OpenVault can apply the same numbers. Control never
+POSTs `/v1/infer`.
 """
 
 from __future__ import annotations
@@ -15,10 +18,12 @@ import copy
 import http.client
 import json
 import logging
+import math
 import os
 import re
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -48,6 +53,21 @@ APP_DAILY_MAX_USD = 1000.0
 PROBE_COST_USD = 0.01
 
 _RUMA = re.compile(r"(?i)(^|[^a-z0-9])ruma([^a-z0-9]|$)")
+#: Cyrillic/Greek letters that fold to Latin lookalikes. Applied after NFKC.
+_CONFUSABLE = str.maketrans(
+    {
+        "а": "a", "А": "a", "α": "a", "Α": "a",
+        "е": "e", "Е": "e", "ε": "e", "Ε": "e",
+        "о": "o", "О": "o", "ο": "o", "Ο": "o",
+        "р": "p", "Р": "p", "ρ": "p", "Ρ": "p",
+        "с": "c", "С": "c", "ϲ": "c",
+        "у": "y", "У": "y", "υ": "y", "Υ": "y",
+        "х": "x", "Х": "x", "χ": "x", "Χ": "x",
+        "м": "m", "М": "m", "μ": "m", "Μ": "m",
+        "г": "r", "Г": "r",
+        "и": "u", "И": "u",
+    }
+)
 _JWT = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
 _BEARER = re.compile(r"(?i)\bbearer\s+\S+")
 _AWS = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
@@ -138,17 +158,38 @@ def today() -> str:
     return datetime.now(UTC).date().isoformat()
 
 
+def _fold_for_ruma(text: str) -> tuple[str, str]:
+    """NFKC, strip format/control/marks, map confusables. Return (folded, alnum-only)."""
+    chars: list[str] = []
+    for ch in unicodedata.normalize("NFKC", text):
+        if unicodedata.category(ch) in {"Cf", "Cc", "Mn"}:
+            continue
+        chars.append(ch)
+    folded = "".join(chars).translate(_CONFUSABLE).lower()
+    collapsed = re.sub(r"[^a-z0-9]+", "", folded)
+    return folded, collapsed
+
+
+def _string_has_ruma(text: str) -> bool:
+    folded, collapsed = _fold_for_ruma(text)
+    return bool(_RUMA.search(folded) or _RUMA.search(collapsed))
+
+
 def contains_ruma(value: Any) -> bool:
-    """True when any string in value names a RUMA profile/provider/slot."""
+    """True when any string in value names a RUMA profile/provider/slot.
+
+    Homoglyphs, fullwidth letters, zero-width/format chars, and r.u.m.a-style
+    separators are folded before the check so they cannot bypass the 403.
+    """
     if value is None:
         return False
     if isinstance(value, str):
-        return bool(_RUMA.search(value))
+        return _string_has_ruma(value)
     if isinstance(value, dict):
         return any(contains_ruma(k) or contains_ruma(v) for k, v in value.items())
     if isinstance(value, (list, tuple)):
         return any(contains_ruma(item) for item in value)
-    return bool(_RUMA.search(str(value)))
+    return _string_has_ruma(str(value))
 
 
 def assert_not_ruma(value: Any, *, where: str) -> None:
@@ -272,7 +313,8 @@ def list_policies() -> dict[str, Any]:
         "policies": rows,
         "spend": spend,
         "rule": (
-            "Control displays and stores owner policy. OpenVault applies it. "
+            "Control stores owner policy and caps Control probe spend. "
+            "OpenVault enforces the same caps on live /v1/infer from DMS/Crew/guests. "
             "RUMA is off-limits. /v1/route stays 405."
         ),
     }
@@ -327,11 +369,10 @@ def put_policy(app: str, payload: dict[str, Any]) -> Policy:
                 "guest-trial primary must stay gemini.",
                 status=403,
             )
-    daily = payload.get("daily_spend_cap_usd", current.daily_spend_cap_usd)
-    try:
-        daily_f = float(daily)
-    except (TypeError, ValueError) as exc:
-        raise PolicyError("spend_cap_invalid", "daily_spend_cap_usd must be a number") from exc
+    daily_f = _finite_cap(
+        payload.get("daily_spend_cap_usd", current.daily_spend_cap_usd),
+        "daily_spend_cap_usd",
+    )
     ceiling = GUEST_DAILY_MAX_USD if app == GUEST_APP else APP_DAILY_MAX_USD
     if daily_f <= 0 or daily_f > ceiling:
         raise PolicyError(
@@ -349,12 +390,7 @@ def put_policy(app: str, payload: dict[str, Any]) -> Policy:
                 )
             session_cap = None
         else:
-            try:
-                session_cap = float(raw_s)
-            except (TypeError, ValueError) as exc:
-                raise PolicyError(
-                    "spend_cap_invalid", "session_spend_cap_usd must be a number"
-                ) from exc
+            session_cap = _finite_cap(raw_s, "session_spend_cap_usd")
     if app == GUEST_APP and (
         session_cap is None or session_cap <= 0 or session_cap > GUEST_SESSION_MAX_USD
     ):
@@ -369,6 +405,19 @@ def put_policy(app: str, payload: dict[str, Any]) -> Policy:
     with _LOCK:
         _POLICIES[app] = updated
     return updated
+
+
+def _finite_cap(value: Any, field: str) -> float:
+    """Parse a spend cap. Reject bools and non-finite values before store."""
+    if isinstance(value, bool) or value is None:
+        raise PolicyError("spend_cap_invalid", f"{field} must be a finite number")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise PolicyError("spend_cap_invalid", f"{field} must be a finite number") from exc
+    if not math.isfinite(parsed):
+        raise PolicyError("spend_cap_invalid", f"{field} must be a finite number")
+    return parsed
 
 
 def _spend_row(app: str) -> dict[str, Any]:
@@ -402,22 +451,52 @@ def record_spend(app: str, amount: float, session_id: str) -> None:
     if amount <= 0:
         return
     with _LOCK:
-        row = _spend_row(app)
-        row["daily_usd"] = round(float(row["daily_usd"]) + amount, 4)
-        sessions = row["sessions"]
-        sessions[session_id] = round(float(sessions.get(session_id) or 0.0) + amount, 4)
+        _apply_spend_locked(app, session_id, amount)
 
 
 def check_caps(app: str, session_id: str, extra: float) -> None:
     pol = get_policy(app)
-    caps = remaining_caps(app, session_id)
-    daily_left = caps["daily_remaining_usd"]
-    if daily_left is not None and extra > float(daily_left) + 1e-9:
+    with _LOCK:
+        _assert_fits_locked(app, session_id, extra, pol)
+
+
+def _assert_fits_locked(app: str, session_id: str, extra: float, pol: Policy) -> None:
+    """Caller holds `_LOCK`."""
+    row = _spend_row(app)
+    daily_left = pol.daily_spend_cap_usd - float(row["daily_usd"])
+    if extra > daily_left + 1e-9:
         raise CapExceeded("daily")
     if pol.session_spend_cap_usd is not None:
-        sess_left = caps["session_remaining_usd"]
-        if sess_left is not None and extra > float(sess_left) + 1e-9:
+        session_used = float((row["sessions"] or {}).get(session_id) or 0.0)
+        if extra > pol.session_spend_cap_usd - session_used + 1e-9:
             raise CapExceeded("session")
+
+
+def _apply_spend_locked(app: str, session_id: str, amount: float) -> None:
+    """Caller holds `_LOCK`. Amount may be negative to roll a reservation back."""
+    row = _spend_row(app)
+    row["daily_usd"] = round(max(0.0, float(row["daily_usd"]) + amount), 4)
+    sessions = row["sessions"]
+    sessions[session_id] = round(max(0.0, float(sessions.get(session_id) or 0.0) + amount), 4)
+
+
+def reserve_probe_spend(app: str, session_id: str, amount: float) -> Policy:
+    """Atomically check caps and reserve `amount`. Caller must release on probe error."""
+    with _LOCK:
+        pol = _POLICIES.get(app)
+        if pol is None:
+            raise PolicyError("unknown_app", f"unknown app {app!r}", status=404)
+        copied = copy.copy(pol)
+        _assert_fits_locked(app, session_id, amount, copied)
+        _apply_spend_locked(app, session_id, amount)
+        return copied
+
+
+def release_probe_spend(app: str, session_id: str, amount: float) -> None:
+    if amount <= 0:
+        return
+    with _LOCK:
+        _apply_spend_locked(app, session_id, -amount)
 
 
 def slim_probe_result(payload: Any, *, latency_ms: int) -> dict[str, Any]:
@@ -501,7 +580,12 @@ def call_openvault_probe(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_probe(payload: dict[str, Any]) -> dict[str, Any]:
-    """Owner-facing routing test. OpenVault executes. Control never sees a credential."""
+    """Owner-facing routing test. OpenVault executes. Control never sees a credential.
+
+    Control atomically reserves this probe against the policy budget, then
+    forwards the same daily/session caps to OpenVault. OpenVault enforces
+    those caps on live `/v1/infer`. A failed probe rolls the reservation back.
+    """
     refuse_credential_fields(payload)
     _walk_refuse_secrets(payload)
     assert_not_ruma(payload, where="llm-probe")
@@ -511,7 +595,6 @@ def run_probe(payload: dict[str, Any]) -> dict[str, Any]:
     assert_not_ruma(app, where="app")
     if app not in APPS:
         raise PolicyError("unknown_app", f"unknown app {app!r}", status=404)
-    pol = get_policy(app)
     override = payload.get("provider") or payload.get("primary") or payload.get("profile")
     if override is not None:
         assert_not_ruma(override, where="provider")
@@ -523,21 +606,27 @@ def run_probe(payload: dict[str, Any]) -> dict[str, Any]:
                 status=403,
             )
     session_id = redact_text(str(payload.get("session_id") or "default"))[:80] or "default"
-    check_caps(app, session_id, PROBE_COST_USD)
+    pol = reserve_probe_spend(app, session_id, PROBE_COST_USD)
     outbound = {
         "app": app,
         "primary": pol.primary,
         "fallback": pol.fallback,
         "kind": "routing_probe",
+        "daily_spend_cap_usd": pol.daily_spend_cap_usd,
+        "session_spend_cap_usd": pol.session_spend_cap_usd,
     }
-    result = call_openvault_probe(outbound)
-    if app == GUEST_APP and str(result.get("provider") or "").lower() in PAID_PROVIDERS:
-        raise PolicyError(
-            "guest_trial_paid_route",
-            "guest-trial is gemini-first. Paid Claude routing is refused so guests cannot burn credits.",
-            status=403,
-        )
-    record_spend(app, PROBE_COST_USD, session_id)
+    try:
+        result = call_openvault_probe(outbound)
+        if app == GUEST_APP and str(result.get("provider") or "").lower() in PAID_PROVIDERS:
+            raise PolicyError(
+                "guest_trial_paid_route",
+                "guest-trial is gemini-first. Paid Claude routing is refused so guests cannot burn credits.",
+                status=403,
+            )
+    except Exception:
+        # Roll the reservation back on any probe failure, then re-raise.
+        release_probe_spend(app, session_id, PROBE_COST_USD)
+        raise
     caps = remaining_caps(app, session_id)
     return {
         "ok": True,
@@ -552,5 +641,9 @@ def run_probe(payload: dict[str, Any]) -> dict[str, Any]:
         "primary": pol.primary,
         "fallback": pol.fallback,
         "spend": caps,
-        "rule": "Probe ran through OpenVault. Control did not pick a live customer route.",
+        "rule": (
+            "Probe budget is reserved in Control, then forwarded to OpenVault. "
+            "OpenVault enforces the same caps on live /v1/infer. "
+            "Control did not pick a live customer route."
+        ),
     }

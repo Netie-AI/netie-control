@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 
 import pytest
 
@@ -239,6 +240,116 @@ def test_call_openvault_probe_uses_configured_base_and_drops_secrets(
         assert req["app"] == "dms"
     finally:
         httpd.shutdown()
+
+
+def test_ruma_homoglyphs_zero_width_and_separators_are_403(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING, logger="netie_control.llm_policy")
+    payloads = [
+        "\uff52\uff55\uff4d\uff41",  # fullwidth ruma
+        "rum\u0430",  # Cyrillic a
+        "ru\u200bma",  # zero-width space
+        "r.u.m.a",
+        {"notes": "\uff52\uff55\uff4d\uff41"},
+        {"provider": "ru\u200bma"},
+        {"profile": "rum\u0430"},
+        {"nested": [{"fallback": "r.u.m.a"}]},
+    ]
+    for blob in payloads:
+        with pytest.raises(llm_policy.RumaForbidden):
+            llm_policy.assert_not_ruma(blob, where="unit")
+    with pytest.raises(llm_policy.RumaForbidden):
+        llm_policy.put_policy("dms", {"notes": "\uff52\uff55\uff4d\uff41"})
+    with pytest.raises(llm_policy.RumaForbidden):
+        llm_policy.run_probe({"app": "dms", "provider": "rum\u0430"})
+    assert llm_policy.get_policy("dms").notes != "\uff52\uff55\uff4d\uff41"
+    assert any("RUMA bind refused" in rec.message for rec in caplog.records)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["NaN", "nan", "inf", "-inf", True, False, float("nan"), float("inf"), float("-inf")],
+)
+def test_nonfinite_and_bool_caps_are_rejected_before_store(value: object) -> None:
+    before = llm_policy.get_policy("dms").daily_spend_cap_usd
+    with pytest.raises(llm_policy.PolicyError) as err:
+        llm_policy.put_policy("dms", {"daily_spend_cap_usd": value})
+    assert err.value.code == "spend_cap_invalid"
+    assert err.value.status == 400
+    assert llm_policy.get_policy("dms").daily_spend_cap_usd == before
+    with pytest.raises(llm_policy.PolicyError) as sess:
+        llm_policy.put_policy("guest-trial", {"session_spend_cap_usd": value})
+    assert sess.value.code == "spend_cap_invalid"
+    assert llm_policy.get_policy("guest-trial").session_spend_cap_usd == (
+        llm_policy.GUEST_SESSION_MAX_USD
+    )
+
+
+def test_probe_payload_forwards_caps_to_openvault(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict = {}
+
+    def fake(payload: dict) -> dict:
+        seen.update(payload)
+        return {"provider": "claude", "model": "sonnet", "latency_ms": 2, "status": "ok"}
+
+    monkeypatch.setattr(llm_policy, "call_openvault_probe", fake)
+    llm_policy.put_policy("dms", {"daily_spend_cap_usd": 7.5, "fallback": "none"})
+    out = llm_policy.run_probe({"app": "dms"})
+    assert seen["daily_spend_cap_usd"] == 7.5
+    assert seen["session_spend_cap_usd"] is None
+    assert seen["app"] == "dms"
+    assert out["ok"] is True
+
+
+def test_failed_probe_rolls_back_reserved_spend(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(_payload: dict) -> dict:
+        raise llm_policy.PolicyError("openvault_unread", "down", status=503)
+
+    monkeypatch.setattr(llm_policy, "call_openvault_probe", boom)
+    with pytest.raises(llm_policy.PolicyError) as err:
+        llm_policy.run_probe({"app": "dms", "session_id": "rb"})
+    assert err.value.status == 503
+    caps = llm_policy.remaining_caps("dms", "rb")
+    assert caps["daily_used_usd"] == 0.0
+
+
+def test_concurrent_probes_reserve_atomically(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    llm_policy.put_policy(
+        "guest-trial",
+        {"daily_spend_cap_usd": 0.03, "session_spend_cap_usd": 0.25},
+    )
+    start = threading.Barrier(8)
+    results: list[str] = []
+    lock = threading.Lock()
+
+    def fake(_payload: dict) -> dict:
+        time.sleep(0.02)
+        return {"provider": "gemini", "model": "flash", "latency_ms": 1, "status": "ok"}
+
+    monkeypatch.setattr(llm_policy, "call_openvault_probe", fake)
+
+    def worker() -> None:
+        start.wait()
+        try:
+            llm_policy.run_probe({"app": "guest-trial", "session_id": "race"})
+            label = "ok"
+        except llm_policy.CapExceeded:
+            label = "cap"
+        with lock:
+            results.append(label)
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results.count("ok") == 3
+    assert results.count("cap") == 5
+    used = llm_policy.remaining_caps("guest-trial", "race")["daily_used_usd"]
+    assert used == pytest.approx(0.03)
 
 
 def test_source_never_posts_infer_and_never_spells_vault_material() -> None:

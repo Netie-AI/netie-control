@@ -1,3 +1,13 @@
+## 2026-12-27 - Wave C2 review: admin on HTML/refusals, RUMA fold, finite caps, atomic reserve
+
+`GET /ops/health` now calls `crm.require_admin` before any policy render or
+NAS probe. Write/restart refusal routes on `/api/ops/*` 401 first, then
+405/404. RUMA matching NFKC-folds, strips format/control/marks, maps
+Cyrillic/Greek confusables, and ignores separators. Spend caps reject
+bool/NaN/inf before store. Probe cap check + reservation share one lock
+and roll back on OpenVault error; the probe payload forwards daily/session
+caps. Control owns probe budgets; OpenVault still enforces live `/v1/infer`.
+
 ## 2026-12-27 - Wave C2 OpenVault policies, spend caps, NAS health
 
 Owner-only (`NETIE_CONTROL_ADMIN_TOKEN` + AccessGuard). Dedicated modules
