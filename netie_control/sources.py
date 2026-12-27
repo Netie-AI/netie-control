@@ -324,6 +324,8 @@ def agent_contract() -> dict[str, Any]:
                 "/v1/sidecar",
                 "/v1/launchers",
                 "/v1/ops",
+                "/api/ops/nas-health",
+                "/api/ops/llm-policies",
             ],
             "admin_crm": "/admin",
             "admin_auth": "NETIE_CONTROL_ADMIN_TOKEN bearer; unset means CRM is off",
