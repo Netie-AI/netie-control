@@ -51,6 +51,7 @@ PIN_BODY_MAX = 500
 MSG_LIMIT_MAX = 200
 CONTEXT_DEFAULT = 50
 ROOM_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+LINK_META_KEYS = ("url", "pr", "link", "href")
 REDACTED = "[redacted]"
 PING_S = 15.0
 WAIT_SLICE_S = 0.25
@@ -155,7 +156,7 @@ def redact_payload(value: Any) -> Any:
 
 
 def safe_link(raw: Any) -> str:
-    """http/https only. No javascript:, no userinfo, no relative paths."""
+    """http/https only. No javascript:, data:, file:, vbscript:, userinfo, or relative paths."""
     href = redact_text(raw).strip()
     if not href or not _LINK_OK.match(href):
         return ""
@@ -169,6 +170,15 @@ def safe_link(raw: Any) -> str:
     if not (parsed.hostname or "").strip():
         return ""
     return href
+
+
+def sanitize_link_fields(meta: dict[str, Any]) -> dict[str, Any]:
+    """Allowlist http(s) on url/pr/link/href. Unsafe schemes become empty, never stored."""
+    out = dict(meta)
+    for key in LINK_META_KEYS:
+        if key in out:
+            out[key] = safe_link(out.get(key) or "")
+    return out
 
 
 def default_roster() -> list[dict[str, str]]:
@@ -203,7 +213,10 @@ def empty_store() -> dict[str, Any]:
 
 
 def _ensure_private_dir(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise StoreCorrupt(f"chat store unwritable ({type(exc).__name__})") from None
     try:
         os.chmod(path, DIR_MODE)
     except OSError:
@@ -263,9 +276,10 @@ def _read_store(path: Path) -> dict[str, Any]:
     rooms = blob.get("rooms")
     if not isinstance(rooms, dict):
         raise StoreCorrupt("chat store corrupt: rooms is not an object")
-    if DEFAULT_ROOM_ID not in rooms or not isinstance(rooms.get(DEFAULT_ROOM_ID), dict):
-        fresh = empty_store()["rooms"][DEFAULT_ROOM_ID]
-        rooms[DEFAULT_ROOM_ID] = fresh
+    if DEFAULT_ROOM_ID not in rooms:
+        rooms[DEFAULT_ROOM_ID] = empty_store()["rooms"][DEFAULT_ROOM_ID]
+    elif not isinstance(rooms.get(DEFAULT_ROOM_ID), dict):
+        raise StoreCorrupt("chat store corrupt: general is not an object")
     return {"version": STORE_VERSION, "rooms": rooms}
 
 
@@ -295,9 +309,14 @@ def _locked(fn: Callable[[dict[str, Any]], _T], *, write: bool) -> _T:
     """Thread lock plus file lock. Writes only when write=True (full RMW)."""
     with _LOCK:
         path = chat_store_path()
-        _ensure_private_dir(path.parent)
-        lock_path = path.with_name(path.name + ".lock")
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, FILE_MODE)
+        try:
+            _ensure_private_dir(path.parent)
+            lock_path = path.with_name(path.name + ".lock")
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, FILE_MODE)
+        except StoreCorrupt:
+            raise
+        except OSError as exc:
+            raise StoreCorrupt(f"chat store unwritable ({type(exc).__name__})") from None
         _chmod_private(lock_path)
         try:
             _lock_fd(fd)
@@ -340,8 +359,12 @@ def presented_bearer(request: Request) -> str:
     return ""
 
 
-def require_write(request: Request) -> str:
-    """Fail closed when a write token is configured and the bearer is missing/wrong."""
+def require_bearer(request: Request) -> str:
+    """Fail closed when a chat token is configured and the bearer is missing/wrong.
+
+    Covers every /api/chat/* verb, including reads. Local/dev stays open when
+    neither NETIE_CONTROL_ADMIN_TOKEN nor NETIE_CONTROL_AGENT_TOKEN is set.
+    """
     tokens = configured_write_tokens()
     if not tokens:
         return "local"
@@ -352,10 +375,15 @@ def require_write(request: Request) -> str:
     raise HTTPException(
         status_code=401,
         detail=(
-            "Chat writes require a valid bearer (NETIE_CONTROL_ADMIN_TOKEN or "
+            "Chat requires a valid bearer (NETIE_CONTROL_ADMIN_TOKEN or "
             "NETIE_CONTROL_AGENT_TOKEN)."
         ),
     )
+
+
+def require_write(request: Request) -> str:
+    """Writes use the same fail-closed bearer as reads."""
+    return require_bearer(request)
 
 
 def _room_or_404(blob: dict[str, Any], room_id: str) -> dict[str, Any]:
@@ -391,6 +419,8 @@ def public_message(row: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(mentions, list):
         mentions = []
     meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    if isinstance(meta, dict):
+        meta = sanitize_link_fields(meta)
     return {
         "seq": int(row.get("seq") or 0),
         "ts": str(row.get("ts") or ""),
@@ -404,8 +434,23 @@ def public_message(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _room_messages(room: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return stored messages. Corrupt shape is a named 503, not an empty list."""
+    raw = room.get("messages")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise StoreCorrupt("chat store corrupt: messages is not a list")
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise StoreCorrupt("chat store corrupt: message is not an object")
+        out.append(item)
+    return out
+
+
 def public_room(room: dict[str, Any], *, include_messages: bool = False) -> dict[str, Any]:
-    msgs = [m for m in (room.get("messages") or []) if isinstance(m, dict)]
+    msgs = _room_messages(room)
     pins = [p for p in (room.get("pins") or []) if isinstance(p, dict)]
     parts = [p for p in (room.get("participants") or []) if isinstance(p, dict)]
     out: dict[str, Any] = {
@@ -525,7 +570,7 @@ def list_messages(
 
     def _read(blob: dict[str, Any]) -> dict[str, Any]:
         room = _room_or_404(blob, rid)
-        msgs = [m for m in (room.get("messages") or []) if isinstance(m, dict)]
+        msgs = _room_messages(room)
         picked = [m for m in msgs if int(m.get("seq") or 0) > after]
         if kind:
             picked = [m for m in picked if str(m.get("sender_kind") or "") == kind]
@@ -606,21 +651,23 @@ def post_message(room_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         metadata = redact_payload(meta_raw)
         if not isinstance(metadata, dict):
             metadata = {}
-        href = metadata.get("url") or metadata.get("pr") or metadata.get("link")
-        if href:
-            cleaned = safe_link(href)
-            if cleaned:
-                metadata["url"] = cleaned
-            elif "url" in metadata:
-                metadata["url"] = ""
+        else:
+            metadata = sanitize_link_fields(metadata)
 
     def _apply(blob: dict[str, Any]) -> dict[str, Any]:
         room = _room_or_404(blob, rid)
-        msgs = room.setdefault("messages", [])
-        if not isinstance(msgs, list):
+        msgs = room.get("messages")
+        if msgs is None:
+            msgs = []
+            room["messages"] = msgs
+        elif not isinstance(msgs, list):
             raise StoreCorrupt("chat store corrupt: messages is not a list")
+        else:
+            for item in msgs:
+                if not isinstance(item, dict):
+                    raise StoreCorrupt("chat store corrupt: message is not an object")
         if reply_to is not None and not any(
-            isinstance(m, dict) and int(m.get("seq") or 0) == reply_to for m in msgs
+            int(m.get("seq") or 0) == reply_to for m in msgs
         ):
             raise HTTPException(status_code=400, detail="reply_to_seq does not match a message")
         seq = 1
@@ -689,7 +736,7 @@ def room_context(room_id: str, *, limit: int = CONTEXT_DEFAULT) -> dict[str, Any
 
     def _read(blob: dict[str, Any]) -> dict[str, Any]:
         room = _room_or_404(blob, rid)
-        msgs = [public_message(m) for m in (room.get("messages") or []) if isinstance(m, dict)]
+        msgs = [public_message(m) for m in _room_messages(room)]
         recent = msgs[-cap:]
         pins = [public_pin(p) for p in (room.get("pins") or []) if isinstance(p, dict)]
         parts = [public_participant(p) for p in (room.get("participants") or []) if isinstance(p, dict)]
@@ -884,12 +931,14 @@ def chat_page_html() -> str:
         "<h1 id=\"roomTitle\">general</h1>"
         '<span class="live is-unread" id="liveDot">sse unread</span>'
         '<div class="toolbar">'
-        '<input id="chatBearer" placeholder="write bearer (if configured)" autocomplete="off" />'
+        '<input id="chatBearer" placeholder="bearer (if configured)" autocomplete="off" />'
         '<button type="button" id="saveBearer">Use token</button>'
         '<button type="button" id="copyCurl">Copy API curl</button>'
         '<button type="button" id="copyContext">Copy context</button>'
         '<a class="btn" href="/">Desk</a>'
         "</div></div>"
+        '<div class="banner bad is-hid" id="authBanner">Chat APIs need the bearer when configured. '
+        "Stored in this tab only. Never put it in the URL.</div>"
         '<p class="chat-topic" id="roomTopic"></p>'
         '<div class="chat-layout">'
         '<section class="chat-thread" aria-label="Messages">'
@@ -944,6 +993,7 @@ _CHAT_JS = r"""
   var replyTo = null;
   var es = null;
   var pollTimer = null;
+  var fetchAbort = null;
   var roomsCache = [];
   var msgsBySeq = {};
   function esc(x) {
@@ -996,9 +1046,27 @@ _CHAT_JS = r"""
     dot.textContent = detail;
     dot.className = ok ? "live" : "live is-unread";
   }
+  function needToken() {
+    var ban = document.getElementById("authBanner");
+    if (ban) {
+      ban.className = "banner bad";
+      ban.textContent = "Chat APIs need the bearer. Stored in this tab only. Never put it in the URL.";
+    }
+    var input = document.getElementById("chatBearer");
+    if (input) input.focus();
+    setLive(false, "auth unread");
+  }
+  function clearNeedToken() {
+    var ban = document.getElementById("authBanner");
+    if (ban) {
+      ban.className = "banner bad is-hid";
+      ban.textContent = "Chat APIs need the bearer when configured. Stored in this tab only. Never put it in the URL.";
+    }
+  }
   function api(path, opt) {
     return fetch(path, Object.assign({ headers: headers(!!(opt && opt.body)), cache: "no-store" }, opt || {}))
       .then(function (r) {
+        if (r.status === 401) needToken();
         return r.json().then(function (j) { return { status: r.status, body: j }; })
           .catch(function () { return { status: r.status, body: { ok: false, reason: "not JSON" } }; });
       });
@@ -1106,12 +1174,27 @@ _CHAT_JS = r"""
   function stopStream() {
     if (es) { es.close(); es = null; }
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    if (fetchAbort) { fetchAbort.abort(); fetchAbort = null; }
+  }
+  function handleSseBlock(block) {
+    var event = "message";
+    var data = "";
+    String(block || "").split("\n").forEach(function (line) {
+      if (line.indexOf("event:") === 0) event = line.slice(6).trim();
+      else if (line.indexOf("data:") === 0) data += line.slice(5).trim();
+    });
+    if (event === "ping") { setLive(true, "sse live"); return; }
+    if (event === "message" && data) {
+      try { paintMsgs([JSON.parse(data)], false); setLive(true, "sse live"); }
+      catch (e) { setLive(false, "sse unread"); }
+    }
   }
   function startPoll() {
     if (pollTimer) return;
     pollTimer = setInterval(function () {
       api("/api/chat/rooms/" + encodeURIComponent(roomId) + "/messages?after_seq=" + afterSeq)
         .then(function (r) {
+          if (r.status === 401) return;
           if (r.status === 503 && r.body && r.body.ok === false) {
             setLive(false, "store unread");
             return;
@@ -1120,8 +1203,38 @@ _CHAT_JS = r"""
         });
     }, 4000);
   }
+  function startFetchStream() {
+    var url = "/api/chat/rooms/" + encodeURIComponent(roomId) + "/stream?after_seq=" + afterSeq;
+    var ctrl = new AbortController();
+    fetchAbort = ctrl;
+    var h = headers(false);
+    h["Accept"] = "text/event-stream";
+    fetch(url, { headers: h, signal: ctrl.signal, cache: "no-store" }).then(function (r) {
+      if (r.status === 401) { needToken(); return; }
+      if (!r.body || !r.body.getReader) { startPoll(); return; }
+      setLive(true, "sse live");
+      var reader = r.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = "";
+      function pump() {
+        return reader.read().then(function (chunk) {
+          if (chunk.done) { startPoll(); return; }
+          buf += decoder.decode(chunk.value, { stream: true });
+          var parts = buf.split("\n\n");
+          buf = parts.pop();
+          parts.forEach(handleSseBlock);
+          return pump();
+        });
+      }
+      return pump();
+    }).catch(function () {
+      if (ctrl.signal.aborted) return;
+      startPoll();
+    });
+  }
   function startStream() {
     stopStream();
+    if (token()) { startFetchStream(); return; }
     if (!window.EventSource) { startPoll(); setLive(false, "sse unread · poll"); return; }
     es = new EventSource("/api/chat/rooms/" + encodeURIComponent(roomId) + "/stream?after_seq=" + afterSeq);
     es.addEventListener("message", function (ev) {
@@ -1146,6 +1259,11 @@ _CHAT_JS = r"""
       api("/api/chat/rooms/" + encodeURIComponent(roomId) + "/context?limit=100")
     ]).then(function (parts) {
       var list = parts[0], ctx = parts[1];
+      if (list.status === 401 || ctx.status === 401) {
+        document.getElementById("msgs").innerHTML =
+          '<p class="absent">Auth unread. Enter the bearer in the header bar.</p>';
+        return;
+      }
       if (list.status === 503 || ctx.status === 503) {
         setLive(false, "store unread");
         document.getElementById("msgs").innerHTML =
@@ -1173,6 +1291,8 @@ _CHAT_JS = r"""
   }
   document.getElementById("saveBearer").onclick = function () {
     sessionStorage.setItem(KEY, document.getElementById("chatBearer").value.trim());
+    clearNeedToken();
+    openRoom(roomId);
   };
   document.getElementById("sendBtn").onclick = function () {
     var body = document.getElementById("draft").value;

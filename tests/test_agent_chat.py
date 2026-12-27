@@ -280,7 +280,12 @@ def test_write_bearer_fail_closed_when_configured(
     )
     assert ok_agent.status_code == 201
     listed = client.get("/api/chat/rooms")
-    assert listed.status_code == 200
+    assert listed.status_code == 401
+    listed_ok = client.get(
+        "/api/chat/rooms",
+        headers={"Authorization": "Bearer admin-token-16chars"},
+    )
+    assert listed_ok.status_code == 200
 
 
 def test_access_guard_covers_chat_routes(
@@ -324,6 +329,12 @@ def test_xss_is_escaped_in_html_helper_and_page(client: TestClient) -> None:
     assert "function esc" in text
     assert "esc(m.body)" in text
     assert "esc(m.sender_name)" in text
+    assert "function needToken" in text
+    assert "startFetchStream" in text
+    assert "getReader" in text
+    assert "id=\"authBanner\"" in text or "id='authBanner'" in text
+    assert "?token=" not in text
+    assert "access_token=" not in text
     assert "<TOKEN>" in text
     assert "Bearer <TOKEN>" in text or "Bearer <TOKEN>" in text.replace("'", "")
     assert payload not in text
@@ -412,3 +423,133 @@ def test_no_wave_b1_or_b2_modules_touched() -> None:
     root = Path(__file__).resolve().parents[1] / "netie_control"
     for name in ("agent_feed.py", "agent_feed_routes.py", "crm.py", "llm_routing.py"):
         assert not (root / name).exists()
+
+
+def test_reads_fail_closed_when_bearer_configured(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _post_msg(client, "before lock")
+    monkeypatch.setenv(agent_chat.ENV_ADMIN, "admin-token-16chars")
+    reads = (
+        "/api/chat/rooms",
+        "/api/chat/rooms/general/messages",
+        "/api/chat/rooms/general/context",
+        "/api/chat/rooms/general/stream?once=1",
+    )
+    for path in reads:
+        denied = client.get(path)
+        assert denied.status_code == 401, path
+        wrong = client.get(path, headers={"Authorization": "Bearer nope-token-16chars"})
+        assert wrong.status_code == 401, path
+        ok = client.get(path, headers={"Authorization": "Bearer admin-token-16chars"})
+        assert ok.status_code == 200, path
+    page = client.get("/chat")
+    assert page.status_code == 200
+    assert "authBanner" in page.text
+    assert "startFetchStream" in page.text
+    assert "?token=" not in page.text
+
+
+def test_corrupt_general_room_is_503(client: TestClient, _chat_store: Path) -> None:
+    _chat_store.parent.mkdir(parents=True, exist_ok=True)
+    _chat_store.write_text(json.dumps({"version": 1, "rooms": {"general": []}}), encoding="utf-8")
+    r = client.get("/api/chat/rooms")
+    assert r.status_code == 503
+    body = r.json()
+    assert body["ok"] is False
+    assert "general" in body["reason"]
+    assert str(_chat_store) not in json.dumps(body)
+    page = client.get("/chat")
+    assert page.status_code == 503
+
+
+def test_corrupt_messages_is_503_on_reads(client: TestClient, _chat_store: Path) -> None:
+    blob = agent_chat.empty_store()
+    blob["rooms"]["general"]["messages"] = "not-a-list"
+    _chat_store.parent.mkdir(parents=True, exist_ok=True)
+    _chat_store.write_text(json.dumps(blob), encoding="utf-8")
+    for path in (
+        "/api/chat/rooms",
+        "/api/chat/rooms/general/messages",
+        "/api/chat/rooms/general/context",
+    ):
+        r = client.get(path)
+        assert r.status_code == 503, path
+        assert r.json()["ok"] is False
+        assert "messages" in r.json()["reason"]
+    blob["rooms"]["general"]["messages"] = ["not-an-object"]
+    _chat_store.write_text(json.dumps(blob), encoding="utf-8")
+    r = client.get("/api/chat/rooms/general/messages")
+    assert r.status_code == 503
+    assert r.json()["ok"] is False
+    assert "message" in r.json()["reason"]
+
+
+def test_link_metadata_fields_drop_unsafe_schemes(client: TestClient) -> None:
+    posted = _post_msg(
+        client,
+        "links",
+        metadata={
+            "url": "javascript:alert(1)",
+            "pr": "data:text/html,hi",
+            "link": "file:///etc/passwd",
+            "href": "vbscript:msgbox(1)",
+            "repo": "netie-control",
+        },
+    )
+    meta = posted["message"]["metadata"]
+    assert meta["url"] == ""
+    assert meta["pr"] == ""
+    assert meta["link"] == ""
+    assert meta["href"] == ""
+    assert meta["repo"] == "netie-control"
+    stored = client.get("/api/chat/rooms/general/messages").json()
+    dumped = json.dumps(stored)
+    assert "javascript:" not in dumped
+    assert "data:text/html" not in dumped
+    assert "file:///" not in dumped
+    assert "vbscript:" not in dumped
+    ctx = client.get("/api/chat/rooms/general/context").json()
+    ctx_dump = json.dumps(ctx)
+    assert "javascript:" not in ctx_dump
+    stream = client.get("/api/chat/rooms/general/stream?once=1")
+    assert "javascript:" not in stream.text
+    good = _post_msg(
+        client,
+        "safe pr",
+        metadata={"pr": "https://github.com/Netie-AI/netie-control/pull/27"},
+    )
+    assert good["message"]["metadata"]["pr"] == (
+        "https://github.com/Netie-AI/netie-control/pull/27"
+    )
+
+
+def test_store_parent_oserror_is_503(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x", encoding="utf-8")
+    monkeypatch.setenv(agent_chat.ENV_STORE, str(blocker / "chat.json"))
+    monkeypatch.delenv(agent_chat.ENV_ADMIN, raising=False)
+    monkeypatch.delenv(agent_chat.ENV_AGENT, raising=False)
+    client = TestClient(create_app())
+    r = client.get("/api/chat/rooms")
+    assert r.status_code == 503
+    body = r.json()
+    assert body["ok"] is False
+    assert "chat.json" not in json.dumps(body)
+    page = client.get("/chat")
+    assert page.status_code == 503
+
+    real_open = os.open
+
+    def _boom(path: str | bytes | os.PathLike[str], flags: int, mode: int = 0o777) -> int:
+        if str(path).endswith(".lock"):
+            raise OSError("permission denied")
+        return real_open(path, flags, mode)
+
+    store = tmp_path / "ok" / "chat.json"
+    monkeypatch.setenv(agent_chat.ENV_STORE, str(store))
+    monkeypatch.setattr(os, "open", _boom)
+    client2 = TestClient(create_app())
+    locked = client2.get("/api/chat/rooms")
+    assert locked.status_code == 503
+    assert locked.json()["ok"] is False

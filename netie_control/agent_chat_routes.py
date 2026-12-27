@@ -1,8 +1,9 @@
 """Shared agent-chat HTTP + SSE. Wave B3.
 
 Mounted by app.create_app. Same AccessGuard as the rest of Control when the
-guard is on. Writes need a bearer when NETIE_CONTROL_ADMIN_TOKEN or
-NETIE_CONTROL_AGENT_TOKEN is configured (fail closed).
+guard is on. Every /api/chat/* route needs a bearer when
+NETIE_CONTROL_ADMIN_TOKEN or NETIE_CONTROL_AGENT_TOKEN is configured
+(fail closed on reads and writes).
 """
 
 from __future__ import annotations
@@ -50,7 +51,8 @@ def chat_page() -> HTMLResponse:
 
 
 @router.get("/api/chat/rooms")
-def chat_rooms_list() -> JSONResponse:
+def chat_rooms_list(request: Request) -> JSONResponse:
+    agent_chat.require_bearer(request)
     try:
         rooms = agent_chat.list_rooms()
     except agent_chat.StoreCorrupt as exc:
@@ -71,10 +73,12 @@ def chat_rooms_create(request: Request, payload: dict[str, Any]) -> JSONResponse
 @router.get("/api/chat/rooms/{room_id}/messages")
 def chat_messages_list(
     room_id: str,
+    request: Request,
     after_seq: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=agent_chat.MSG_LIMIT_MAX),
     sender_type: str = Query("", max_length=40),
 ) -> JSONResponse:
+    agent_chat.require_bearer(request)
     try:
         blob = agent_chat.list_messages(
             room_id, after_seq=after_seq, limit=limit, sender_type=sender_type
@@ -97,8 +101,10 @@ def chat_messages_post(room_id: str, request: Request, payload: dict[str, Any]) 
 @router.get("/api/chat/rooms/{room_id}/context")
 def chat_context(
     room_id: str,
+    request: Request,
     limit: int = Query(agent_chat.CONTEXT_DEFAULT, ge=1, le=agent_chat.MSG_LIMIT_MAX),
 ) -> JSONResponse:
+    agent_chat.require_bearer(request)
     try:
         blob = agent_chat.room_context(room_id, limit=limit)
     except agent_chat.StoreCorrupt as exc:
@@ -109,10 +115,12 @@ def chat_context(
 @router.get("/api/chat/rooms/{room_id}/stream", response_model=None)
 def chat_stream(
     room_id: str,
+    request: Request,
     after_seq: int = Query(0, ge=0),
     once: bool = Query(False),
     last_event_id: str | None = Header(None, alias="Last-Event-ID"),
 ) -> StreamingResponse | JSONResponse:
+    agent_chat.require_bearer(request)
     start = after_seq
     if last_event_id and str(last_event_id).strip().isdigit():
         start = max(start, int(str(last_event_id).strip()))

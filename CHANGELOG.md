@@ -1,3 +1,12 @@
+## 2026-12-27 - Wave B3 review: fail-closed reads, corrupt 503s, link allowlist
+
+Reads on `/api/chat/*` now need the same bearer as writes when a chat token
+is configured. Corrupt `rooms.general` (non-object) and non-list/non-object
+`messages` answer HTTP 503 `{ok: false}` instead of resetting. Metadata
+`url`/`pr`/`link`/`href` keep only http(s). Parent-dir/lock `OSError` is 503.
+`/chat` uses a fetch SSE reader when a bearer is in sessionStorage so the
+token never goes in the query string.
+
 ## 2026-12-27 - Wave B3 shared interactive multi-agent chat room
 
 `netie_control/agent_chat.py` + `agent_chat_routes.py` (new). Separate from
