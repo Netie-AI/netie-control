@@ -10,6 +10,8 @@ Actions reprints it hourly. GitHub Issues stay SoT. Control does not assign.
 
 ## Before you sit (do not skip)
 
+Session recall: see `CLAUDE.md` section "Session recall". Checkpoints are comments on Netie-AI/dms#679.
+
 1. `GET http://127.0.0.1:8040/v1/contract`
 2. `GET /v1/pickup` then `GET /v1/board` then `GET /v1/fleet` then `GET /v1/you` then `GET /v1/coordinate` then `GET /v1/plans`
    Live board (issues/PRs/Actions + CLAIMS RUNNING): `GET /v1/ops` (15s UI poll).
