@@ -2,7 +2,7 @@
 
 | Path | What |
 |---|---|
-| `netie_control/app.py` | FastAPI app. Routes, four 405 refusals, `GET /v1/contract` `GET /v1/coordinate` `GET /v1/belt` `GET /v1/fleet` `GET /v1/you` `GET /v1/pickup` `GET /v1/gate` `GET /v1/board` `GET /v1/ops` (15s poll) `GET /v1/pads` `GET /v1/sidecar` `GET /v1/plans` `GET /v1/prompts` `GET /v1/fetch` `GET /v1/launchers` display proxies, Constructor sketch at `/constructor/` (missing skin is HTML 503 unread), Admin CRM at `/admin` + `/v1/crm/*` (bearer) + `GET /v1/llm-routing` (bearer) + `GET /v1/invite/{token}`. Wave B2 mounts `agent_feed_routes` at `GET /api/agent-feed` + SSE `/api/agent-feed/stream`. Wave B3 mounts `agent_chat_routes` (`/chat`, `/api/chat/*`) |
+| `netie_control/app.py` | FastAPI app. Routes, four 405 refusals, `GET /v1/contract` `GET /v1/coordinate` `GET /v1/belt` `GET /v1/fleet` `GET /v1/you` `GET /v1/pickup` `GET /v1/gate` `GET /v1/board` `GET /v1/ops` (15s poll) `GET /v1/pads` `GET /v1/sidecar` `GET /v1/plans` `GET /v1/prompts` `GET /v1/fetch` `GET /v1/launchers` display proxies, Constructor sketch at `/constructor/` (missing skin is HTML 503 unread), Admin CRM at `/admin` + `/v1/crm/*` (bearer) + `GET /v1/llm-routing` (bearer) + `GET /v1/invite/{token}`. Wave B2 mounts `agent_feed_routes` at `GET /api/agent-feed` + SSE `/api/agent-feed/stream`. Wave B3 mounts `agent_chat_routes` (`/chat`, `/api/chat/*`). Wave C1 mounts `devices_routes` (`/devices`, `/v1/devices*`) |
 | `netie_control/crm.py` | Wave B1 Admin CRM. Accounts, roles/status, invite and DMS/Crew guest-trial links. JSON persist. Fail-closed admin bearer. Not AirGPT. |
 | `netie_control/llm_routing.py` | Wave B1 read-only OpenVault gateway readiness + NAS app tiles (AirGPT, DMS, Crew, ad-studio, Owner Console). Display only. No route choice. |
 | `docs/SHARED_LLM_ROUTING.md` | NAS app env/config contract: every app routes LLM calls through OpenVault (`OpenVault -> Gemini shim / Claude API / Claude shim`) |
@@ -10,6 +10,8 @@
 | `netie_control/agent_feed_routes.py` | Wave B2 JSON snapshot + SSE. Display only. POST 405 (Wave C1 owns approve). Same AccessGuard as the rest of Control. |
 | `netie_control/agent_chat.py` | Shared multi-agent chat store, redaction, SSE waiters, `/chat` HTML. Private `0o700`/`0o600` JSON. Not Crew converse |
 | `netie_control/agent_chat_routes.py` | Chat HTTP + SSE. Reads and writes fail closed when admin/agent bearer is configured |
+| `netie_control/devices.py` | Wave C1 governed NAS / MSI PC actions. Owner bearer. Crew `/crew/confirms/{id}` + computers/laptop. Refuses :5000 / :8020 restart, raw shell, credentials |
+| `netie_control/devices_routes.py` | `/devices` UI + `/v1/devices*` create/approve/reject/audit. Fail closed. Does not import CRM, feed, or chat |
 | `AGENTS.md` | Seating contract for Cursor, Claude Code, Grok Bot. Same clause as CLAUDE.md operator desk |
 | `netie_control/sources.py` | Read-only readers. Every one returns real data or an explicit unreachable marker. Writes nothing. `shared_read` coalesces board (10s TTL), gate, pads, coordinate, ops, fleet, pickup, claims, runtime, and every loopback peer probe; reused readings carry `age_s`. Shared reads are per process: run one uvicorn worker, or each worker scans on its own |
 | `netie_control/render.py` | The operator page plus `public_board_page` for GitHub Pages. An unreachable source renders its reason, never an empty panel. Live hops use `readingJson` so HTTP 404 cannot paint as a quiet reading |

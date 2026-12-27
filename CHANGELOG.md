@@ -1,3 +1,18 @@
+## 2026-12-27 - Wave C1 governed NAS and MSI PC approve/control
+
+`netie_control/devices.py` + `devices_routes.py` (new). Owner-only desk at
+`/devices` and `/v1/devices*`. Requests start in `pending_approval`, then
+explicit owner approve/reject with a reason, immutable audit, and
+idempotent double-approve (no second Crew POST). When `CREW_BASE_URL` (else
+`NETIE_CREW_URL`) is set, create links to Crew `/crew/confirms/{id}` and
+approve posts that confirm plus allowlisted `/crew/computers` /
+`/crew/laptop` paths. Offline/test mode is a named absence, not a fake
+success. HTTP client is injectable; 3xx is unread. Hard rails: 403 + audit
+for restart/control of netie-openvault (`:5000`) or live Crew (`:8020`),
+raw shell/exec, and credential fields. Bearer is
+`NETIE_CONTROL_ADMIN_TOKEN` (fail closed, never echoed). Does not import
+CRM, agent feed, or chat. Four 405s unchanged. GET `/` stays form-free.
+
 ## 2026-12-27 - Wave B3 review: fail-closed reads, corrupt 503s, link allowlist
 
 Reads on `/api/chat/*` now need the same bearer as writes when a chat token

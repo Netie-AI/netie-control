@@ -31,6 +31,7 @@ from netie_control import (
     agent_chat_routes,
     agent_feed_routes,
     crm,
+    devices_routes,
     imprint,
     llm_routing,
     sources,
@@ -563,6 +564,7 @@ def create_app() -> FastAPI:
     app.include_router(router)
     app.include_router(agent_feed_routes.router)
     app.include_router(agent_chat_routes.router)
+    app.include_router(devices_routes.router)
 
     for path in FORBIDDEN:
         def _make(p: str):
@@ -590,7 +592,7 @@ def create_app() -> FastAPI:
 
 
 class _NoStore:
-    """Cache-Control: no-store on /, /admin, /chat, /v1/*, /api/agent-feed*, /api/chat*.
+    """Cache-Control: no-store on /, /admin, /chat, /devices, /v1/*, /api/agent-feed*, /api/chat*.
 
     This page's truth must not be served stale by a browser or proxy. The only cache
     allowed is sources.shared_read, which states its age (Reading.age_s). Pure ASGI on
@@ -604,7 +606,7 @@ class _NoStore:
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         path = scope.get("path", "") if scope["type"] == "http" else ""
         if (
-            path not in {"/", "/admin", "/chat"}
+            path not in {"/", "/admin", "/chat", "/devices"}
             and not path.startswith("/v1/")
             and not path.startswith("/api/agent-feed")
             and not path.startswith("/api/chat")
