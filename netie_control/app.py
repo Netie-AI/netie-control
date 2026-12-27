@@ -26,7 +26,15 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.datastructures import MutableHeaders
 
-from netie_control import access_guard, agent_feed_routes, crm, imprint, llm_routing, sources
+from netie_control import (
+    access_guard,
+    agent_chat_routes,
+    agent_feed_routes,
+    crm,
+    imprint,
+    llm_routing,
+    sources,
+)
 from netie_control.render import render_page
 
 CONSTRUCTOR_SKIN_NAMES = frozenset({"index.html", "app.js", "styles.css", "engine.js", "README.md"})
@@ -554,6 +562,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(router)
     app.include_router(agent_feed_routes.router)
+    app.include_router(agent_chat_routes.router)
 
     for path in FORBIDDEN:
         def _make(p: str):
@@ -581,7 +590,7 @@ def create_app() -> FastAPI:
 
 
 class _NoStore:
-    """Cache-Control: no-store on /, /admin, /v1/*, /api/agent-feed*.
+    """Cache-Control: no-store on /, /admin, /chat, /v1/*, /api/agent-feed*, /api/chat*.
 
     This page's truth must not be served stale by a browser or proxy. The only cache
     allowed is sources.shared_read, which states its age (Reading.age_s). Pure ASGI on
@@ -595,9 +604,10 @@ class _NoStore:
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         path = scope.get("path", "") if scope["type"] == "http" else ""
         if (
-            path not in {"/", "/admin"}
+            path not in {"/", "/admin", "/chat"}
             and not path.startswith("/v1/")
             and not path.startswith("/api/agent-feed")
+            and not path.startswith("/api/chat")
         ):
             await self.app(scope, receive, send)
             return
