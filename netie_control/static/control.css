@@ -633,6 +633,41 @@ html, body { height: 100%; overflow: hidden; }
 }
 tr.is-hid, .is-hid { display: none !important; }
 
+html.admin-page, html.admin-page body {
+  overflow: auto;
+  height: auto;
+}
+html.admin-page .app { height: auto; min-height: 100vh; min-width: 0; }
+html.admin-page .stage { overflow: visible; }
+html.admin-page footer.legal { max-height: none; overflow: visible; }
+.crm-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 0.45rem;
+  margin: 0.5rem 0;
+}
+.crm-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.crm-form input, .crm-form select {
+  background: var(--rk-panel);
+  border: 1px solid var(--rk-hairline);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  padding: 0.4rem 0.5rem;
+  font: inherit;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.crm-form .btn { justify-self: start; align-self: end; border: 0; cursor: pointer; }
+button.btn { font: inherit; cursor: pointer; border: 0; }
+
 @media (max-width: 48rem) {
   html, body { overflow: auto; height: auto; }
   .app { height: auto; flex-direction: column; min-width: 0; }

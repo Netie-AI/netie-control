@@ -1,6 +1,6 @@
 # STATUS.md - Netie Control
 
-**Last updated:** 2026-12-03
+**Last updated:** 2026-12-27
 **Remote:** public https://github.com/Netie-AI/netie-control
 **Plane:** 4 - operator shell
 
@@ -32,6 +32,7 @@ python -m pytest D:\NetieControl\tests -q
 | Image (1.1) | `Dockerfile` 2-stage, digest-pinned, UID/GID 1200. CI `image-smoke` builds + smokes, hardened too. Not published (1.2) |
 | Access guard (3.1) | Cloudflare Access JWT check, default OFF. On only with both `CF_ACCESS_*` env. Not enabled anywhere |
 | HTTP | gzip (GET / 72 KB -> 17 KB). `/` and `/v1/*` `Cache-Control: no-store` |
+| Wave B1 | Admin CRM `/admin` (bearer). LLM routing display. OpenVault sole vault. AirGPT is a user tile |
 
 ## Open next
 

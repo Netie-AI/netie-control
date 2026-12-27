@@ -21,12 +21,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, FastAPI, HTTPException, Query
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.datastructures import MutableHeaders
 
-from netie_control import access_guard, imprint, sources
+from netie_control import access_guard, crm, imprint, llm_routing, sources
 from netie_control.render import render_page
 
 CONSTRUCTOR_SKIN_NAMES = frozenset({"index.html", "app.js", "styles.css", "engine.js", "README.md"})
@@ -476,6 +476,69 @@ def v1_launchers() -> dict[str, Any]:
     )
 
 
+@router.get("/admin", response_class=HTMLResponse)
+def admin_index() -> HTMLResponse:
+    """Admin CRM chrome. Off (401) until NETIE_CONTROL_ADMIN_TOKEN is set."""
+    if len(crm.admin_configured()) < crm.MIN_ADMIN_LEN:
+        return crm.admin_unavailable_html()
+    return HTMLResponse(crm.admin_page_html())
+
+
+@router.get("/v1/llm-routing")
+def v1_llm_routing(request: Request) -> dict[str, Any]:
+    """OpenVault gateway readiness + app tiles. Display only. Does not pick a route."""
+    crm.require_admin(request)
+    return llm_routing.routing_status()
+
+
+@router.get("/v1/crm/accounts")
+def v1_crm_accounts(request: Request) -> dict[str, Any]:
+    crm.require_admin(request)
+    return {"ok": True, "accounts": crm.list_accounts(), "store": str(crm.crm_path())}
+
+
+@router.post("/v1/crm/accounts")
+def v1_crm_accounts_create(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    actor = crm.require_admin(request)
+    account = crm.create_account(payload, actor=actor)
+    return {"ok": True, "account": account}
+
+
+@router.patch("/v1/crm/accounts/{account_id}")
+def v1_crm_accounts_patch(
+    request: Request, account_id: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    actor = crm.require_admin(request)
+    account = crm.patch_account(account_id, payload, actor=actor)
+    return {"ok": True, "account": account}
+
+
+@router.get("/v1/crm/invites")
+def v1_crm_invites(request: Request) -> dict[str, Any]:
+    crm.require_admin(request)
+    return {"ok": True, "invites": crm.list_invites()}
+
+
+@router.post("/v1/crm/invites")
+def v1_crm_invites_create(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    actor = crm.require_admin(request)
+    invite = crm.create_invite(payload, actor=actor)
+    return {"ok": True, "invite": invite}
+
+
+@router.post("/v1/crm/invites/{invite_id}/revoke")
+def v1_crm_invites_revoke(request: Request, invite_id: str) -> dict[str, Any]:
+    actor = crm.require_admin(request)
+    invite = crm.revoke_invite(invite_id, actor=actor)
+    return {"ok": True, "invite": invite}
+
+
+@router.get("/v1/invite/{token}")
+def v1_invite_lookup(token: str) -> dict[str, Any]:
+    """Guest/demo redeem. One invite. Never the CRM book. Never an admin credential."""
+    return crm.lookup_invite(token)
+
+
 @router.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
     return HTMLResponse(render_page(state(include_gate=False, include_board=False, include_pads=False)))
@@ -530,7 +593,7 @@ class _NoStore:
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         path = scope.get("path", "") if scope["type"] == "http" else ""
-        if path != "/" and not path.startswith("/v1/"):
+        if path not in {"/", "/admin"} and not path.startswith("/v1/"):
             await self.app(scope, receive, send)
             return
 

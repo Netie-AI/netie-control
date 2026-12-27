@@ -51,6 +51,13 @@ The iframe overlay is gone (F-0026). Display-and-launch holds.
 amendment merges, then chat routes to Cortex HTTP. 405s stay. Do not copy
 Crew HTML across (F-0026).
 
+## P-CTL-5 - Wave B2 agent feed
+
+Wave B1 must not create `netie_control/agent_feed.py`. That file is reserved.
+
+**Unlock:** Wave B1 Admin CRM + LLM routing is on main. Wave B2 then adds the
+agent feed module in that path only.
+
 ## P-CTL-4 - the estate gate is run as a subprocess
 
 `sources.estate_gate()` shells out to `estate_gate.py` in `D:\Netie`. That is a hard
