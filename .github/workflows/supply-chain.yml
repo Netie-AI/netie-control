@@ -1,0 +1,152 @@
+name: Supply chain
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+concurrency:
+  group: supply-chain-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lockfile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Lockfile present and current
+        run: |
+          set -euo pipefail
+          test -f requirements.lock
+          pip install "pip-tools>=7.4"
+          pip-compile --extra=dev --strip-extras --output-file=/tmp/requirements.lock pyproject.toml
+          pins() { grep -E '^[A-Za-z0-9_.-]+:?==' "$1" | sort; }
+          diff -u <(pins requirements.lock) <(pins /tmp/requirements.lock)
+
+  osv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install osv-scanner
+        run: |
+          set -euo pipefail
+          ver=2.2.3
+          curl -sSfL "https://github.com/google/osv-scanner/releases/download/v${ver}/osv-scanner_linux_amd64" \
+            -o /tmp/osv-scanner
+          chmod +x /tmp/osv-scanner
+          sudo mv /tmp/osv-scanner /usr/local/bin/osv-scanner
+          osv-scanner --version
+      - name: OSV scan (fail on high and critical)
+        run: |
+          set -euo pipefail
+          set +e
+          osv-scanner scan --lockfile=requirements.txt:requirements.lock --format json > /tmp/osv.json
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ] && [ "$code" -ne 1 ]; then
+            echo "osv-scanner failed with exit $code"
+            cat /tmp/osv.json || true
+            exit "$code"
+          fi
+          python3 <<'PY'
+          import json
+          import sys
+
+          def num(raw):
+              try:
+                  return float(raw)
+              except (TypeError, ValueError):
+                  return 0.0
+
+          data = json.loads(open("/tmp/osv.json", encoding="utf-8").read() or "{}")
+          gated = []
+          for result in data.get("results") or []:
+              for pkg in result.get("packages") or []:
+                  name = (pkg.get("package") or {}).get("name") or "unknown"
+                  version = (pkg.get("package") or {}).get("version") or "unknown"
+                  group_high = False
+                  for group in pkg.get("groups") or []:
+                      if num(group.get("max_severity")) >= 7.0:
+                          group_high = True
+                  for vuln in pkg.get("vulnerabilities") or []:
+                      spec = vuln.get("database_specific") or {}
+                      sev = str(spec.get("severity") or "").upper()
+                      high = sev in {"HIGH", "CRITICAL"} or group_high
+                      if high:
+                          gated.append(
+                              f"{sev or 'high'} {name}@{version} {vuln.get('id')}"
+                          )
+          if gated:
+              print("high/critical advisories:")
+              print("\n".join(sorted(set(gated))))
+              sys.exit(1)
+          print("no high/critical advisories")
+          PY
+
+  gitleaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: gitleaks detect --redact
+        run: |
+          set -euo pipefail
+          ver=8.24.3
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${ver}/gitleaks_${ver}_linux_x64.tar.gz" \
+            | tar -xz gitleaks
+          ./gitleaks detect --redact --verbose --source . --config .gitleaks.toml --exit-code 1
+
+  dockerfile-nonroot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Final USER is not root
+        run: |
+          python3 <<'PY'
+          from pathlib import Path
+          import sys
+
+          files = sorted({
+              p for p in list(Path(".").glob("Dockerfile*")) + list(Path(".").glob("**/Dockerfile*"))
+              if ".git" not in p.parts
+          })
+          if not files:
+              print("no Dockerfiles; skip")
+              sys.exit(0)
+          bad = []
+          for path in files:
+              users = []
+              buf = ""
+              for raw in path.read_text(encoding="utf-8").splitlines():
+                  line = raw.strip()
+                  if not buf and (not line or line.startswith("#")):
+                      continue
+                  if line.endswith("\\"):
+                      buf += line[:-1] + " "
+                      continue
+                  inst = buf + line
+                  buf = ""
+                  if inst.split(maxsplit=1)[0].upper() == "USER":
+                      users.append(inst.split(maxsplit=1)[1].strip())
+              if buf:
+                  inst = buf.strip()
+                  if inst.split(maxsplit=1)[0].upper() == "USER":
+                      users.append(inst.split(maxsplit=1)[1].strip())
+              if not users:
+                  bad.append(f"{path}: no USER instruction")
+              elif users[-1] in {"root", "0", "0:0"}:
+                  bad.append(f"{path}: final USER is {users[-1]}")
+          if bad:
+              print("\n".join(bad))
+              sys.exit(1)
+          print("ok", ", ".join(str(p) for p in files))
+          PY

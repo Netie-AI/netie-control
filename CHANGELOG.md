@@ -1,3 +1,13 @@
+## 2026-12-27 - Require auth on read routes
+
+Beyond direct loopback, Control read routes need a bearer
+(`NETIE_CONTROL_READ_TOKEN`, `NETIE_CONTROL_ADMIN_TOKEN`, or
+`NETIE_CONTROL_AGENT_TOKEN`) or the Cloudflare Access JWT when that guard is
+on. Direct `127.0.0.1` stays open. Proxied or tunnelled peers fail closed.
+Desk JS sends a stored bearer; feed SSE uses fetch when a bearer is present.
+Supply-chain workflow: committed `requirements.lock`, OSV (high/critical),
+gitleaks `--redact`, Dockerfile non-root USER. Four 405s unchanged.
+
 ## 2026-12-27 - Wave C1 review: PORT_MUTATE, unicode fold, nested rails, append-only audit
 
 B1: `stop`/`off`/`on`/`mutate`/`delete` (full PORT_MUTATE) refused for both

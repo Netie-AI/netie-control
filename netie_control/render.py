@@ -1552,6 +1552,23 @@ the founder's desktop software (R-0015).</p></div>
 </div>
 <script>
 (function () {{
+  function deskToken() {{
+    try {{
+      return sessionStorage.getItem("netie-admin-bearer")
+        || sessionStorage.getItem("netie-chat-bearer")
+        || sessionStorage.getItem("netie-control-bearer")
+        || "";
+    }} catch (e) {{ return ""; }}
+  }}
+  var nativeFetch = window.fetch.bind(window);
+  function fetch(url, opt) {{
+    opt = Object.assign({{ cache: "no-store" }}, opt || {{}});
+    var h = Object.assign({{ Accept: "application/json" }}, opt.headers || {{}});
+    var t = deskToken();
+    if (t && !h.Authorization && !h.authorization) h.Authorization = "Bearer " + t;
+    opt.headers = h;
+    return nativeFetch(url, opt);
+  }}
     const ids = ["pickup","feed","coordinate","you","board","fleet","runtime","cortex","vault","ship","crew","tools","sidecar","plans","prompts","fetch","kb","gate"];
   function show(id, scroll) {{
     const target = ids.includes(id) ? id : "pickup";
@@ -2253,11 +2270,53 @@ the founder's desktop software (R-0015).</p></div>
       if (gen === feedGen) feedUnread();
     }}).finally(function () {{ clearTimeout(timer); }});
   }}
+  function startFeedFetchStream(gen) {{
+    var ac = new AbortController();
+    feedStream = {{ close: function () {{ ac.abort(); }} }};
+    var h = {{ Accept: "text/event-stream" }};
+    var t = deskToken();
+    if (t) h.Authorization = "Bearer " + t;
+    nativeFetch("/api/agent-feed/stream" + feedQuery(), {{
+      headers: h, signal: ac.signal, cache: "no-store"
+    }}).then(function (r) {{
+      if (!r.ok || !r.body || !r.body.getReader) {{ tickFeed(); return; }}
+      var reader = r.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = "";
+      function pump() {{
+        return reader.read().then(function (chunk) {{
+          if (chunk.done) {{ tickFeed(); return; }}
+          buf += decoder.decode(chunk.value, {{ stream: true }});
+          var parts = buf.split("\\n\\n");
+          buf = parts.pop();
+          parts.forEach(function (block) {{
+            if (gen !== feedGen) return;
+            var data = "";
+            String(block || "").split("\\n").forEach(function (line) {{
+              if (line.indexOf("data:") === 0) data = line.slice(5).trim();
+            }});
+            if (!data) return;
+            try {{ paintFeed(JSON.parse(data), gen); }} catch (e) {{
+              if (gen === feedGen) feedUnread();
+            }}
+          }});
+          return pump();
+        }});
+      }}
+      return pump();
+    }}).catch(function () {{
+      if (ac.signal.aborted) return;
+      if (gen === feedGen) tickFeed();
+    }});
+  }}
   function startFeedStream() {{
     var gen = feedGen;
-    if (typeof EventSource === "undefined") {{ tickFeed(); return; }}
     try {{
       if (feedStream) {{ feedStream.close(); feedStream = null; }}
+    }} catch (e) {{ feedStream = null; }}
+    if (deskToken()) {{ startFeedFetchStream(gen); return; }}
+    if (typeof EventSource === "undefined") {{ tickFeed(); return; }}
+    try {{
       feedStream = new EventSource("/api/agent-feed/stream" + feedQuery());
       feedStream.addEventListener("feed", function (ev) {{
         if (gen !== feedGen) return;

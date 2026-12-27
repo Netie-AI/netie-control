@@ -1001,7 +1001,12 @@ _CHAT_JS = r"""
       .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
-  function token() { return sessionStorage.getItem(KEY) || ""; }
+  function token() {
+    return sessionStorage.getItem(KEY)
+      || sessionStorage.getItem("netie-admin-bearer")
+      || sessionStorage.getItem("netie-control-bearer")
+      || "";
+  }
   function headers(json) {
     var h = { "Accept": "application/json" };
     if (json) h["Content-Type"] = "application/json";

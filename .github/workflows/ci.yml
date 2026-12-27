@@ -89,7 +89,10 @@ jobs:
           if [ "$uid" != "1200" ] || [ "$gid" != "1200" ]; then
             echo "::error::expected uid/gid 1200, got ${uid}/${gid}"; exit 1
           fi
-          docker run -d --name control-smoke -p 127.0.0.1:18040:8040 "$image"
+          READ_TOKEN="ci-image-smoke-read-token"
+          docker run -d --name control-smoke -p 127.0.0.1:18040:8040 \
+            -e NETIE_CONTROL_READ_TOKEN="$READ_TOKEN" \
+            "$image"
           status="none"
           for _ in $(seq 1 30); do
             status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' control-smoke)"
@@ -102,11 +105,12 @@ jobs:
             echo "::error::not healthy within 60 s (last: ${status})"; exit 1
           fi
           base=http://127.0.0.1:18040
+          auth=( -H "Authorization: Bearer $READ_TOKEN" )
           want="$(git rev-parse HEAD)"
           curl -fsS "$base/healthz" > healthz.json
           cat healthz.json; echo
           python3 -c "import json,sys; h=json.load(open('healthz.json')); b=h['build']; sys.exit(0 if h['plane']==4 and b['commit']=='$want' and b['source']=='wheel imprint' else 'healthz mismatch: %r want $want' % h)"
-          code=$(curl -s -o page.html -w "%{http_code}" "$base/")
+          code=$(curl -s "${auth[@]}" -o page.html -w "%{http_code}" "$base/")
           test "$code" = "200" || { echo "GET / answered $code, want 200"; exit 1; }
           # No gh, claude or NETIE_ROOT in the image: board and fleet must name their absence.
           grep -q "is-unread" page.html
@@ -114,7 +118,7 @@ jobs:
             echo "page served fallback CSS: static/control.css missing from image"; exit 1
           fi
           for p in /v1/secrets /v1/route /v1/goal /v1/run; do
-            code=$(curl -s -o body.json -w "%{http_code}" -X POST "$base$p")
+            code=$(curl -s "${auth[@]}" -o body.json -w "%{http_code}" -X POST "$base$p")
             test "$code" = "405" || { echo "$p answered $code, want 405"; exit 1; }
             python3 -c "import json,sys; b=json.load(open('body.json')); sys.exit(0 if b.get('owner') else '$p names no owner: %r' % b)"
           done

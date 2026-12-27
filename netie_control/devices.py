@@ -1272,7 +1272,12 @@ Does not restart OpenVault or live Crew. Does not copy CRM, feed, or chat.</foot
       .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
   }}
-  function token() {{ return sessionStorage.getItem(KEY) || ""; }}
+  function token() {{
+    return sessionStorage.getItem(KEY)
+      || sessionStorage.getItem("netie-control-bearer")
+      || sessionStorage.getItem("netie-chat-bearer")
+      || "";
+  }}
   function headers() {{
     var t = token();
     return t ? {{ "Authorization": "Bearer " + t, "Accept": "application/json",

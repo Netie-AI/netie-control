@@ -771,7 +771,12 @@ Wave B2 agent feed is not this module.</footer>
       .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
   }}
-  function token() {{ return sessionStorage.getItem(KEY) || ""; }}
+  function token() {{
+    return sessionStorage.getItem(KEY)
+      || sessionStorage.getItem("netie-control-bearer")
+      || sessionStorage.getItem("netie-chat-bearer")
+      || "";
+  }}
   function headers() {{
     var t = token();
     return t ? {{ "Authorization": "Bearer " + t, "Accept": "application/json",
