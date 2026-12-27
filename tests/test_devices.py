@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -410,3 +411,211 @@ def test_feed_write_still_names_wave_c1(client: TestClient) -> None:
     r = client.post("/api/agent-feed", json={"approve": True})
     assert r.status_code == 405
     assert r.json()["owner"] == "Wave C1"
+
+
+AUDIT_REQUIRED = {"actor", "target_id", "action", "timestamp", "outcome", "reason"}
+
+
+def _blocked_audit(client: TestClient) -> list[dict[str, Any]]:
+    return [
+        row
+        for row in client.get("/v1/devices/audit", headers=_auth()).json()["audit"]
+        if row.get("event") == "blocked"
+    ]
+
+
+# --- B1 PORT_MUTATE on live Crew :8020 -------------------------------------------------
+
+
+def test_b1_port_mutate_verbs_refused_for_live_crew(client: TestClient) -> None:
+    for verb in ("stop", "off", "on", "mutate", "delete", "restart"):
+        r = _create(
+            client,
+            action=verb,
+            extra={"parameters": {"url": "http://127.0.0.1:8020/crew"}},
+        )
+        assert r.status_code == 403, verb
+        reason = r.json()["detail"]["reason"]
+        assert ":8020" in reason
+        assert "crew" in reason.lower()
+    rows = _blocked_audit(client)
+    assert len(rows) >= 6
+    assert all(AUDIT_REQUIRED <= set(row) for row in rows)
+
+
+def test_b1_port_mutate_verbs_refused_for_openvault(client: TestClient) -> None:
+    for verb in ("stop", "off", "on"):
+        r = _create(
+            client,
+            action=verb,
+            extra={"parameters": {"host": "127.0.0.1:5000"}},
+        )
+        assert r.status_code == 403, verb
+        assert ":5000" in r.json()["detail"]["reason"]
+
+
+# --- B2 nested structured ports --------------------------------------------------------
+
+
+def test_b2_nested_int_and_string_ports_are_403(client: TestClient) -> None:
+    cases = [
+        ("restart", {"nested": {"port": 5000}}),
+        ("stop", {"boxes": [{"listen": 8020}]}),
+        ("off", {"port": "5000"}),
+        ("on", {"endpoint": "http://127.0.0.1:8020/x"}),
+        ("restart", {"deep": {"more": [{"bind": 5000}]}}),
+        ("shutdown", {"note": "port: 8020"}),
+    ]
+    for verb, params in cases:
+        r = _create(client, action=verb, extra={"parameters": params})
+        assert r.status_code == 403, (verb, params)
+        assert r.json()["detail"]["code"] == "refused"
+    assert _blocked_audit(client)
+    assert all(AUDIT_REQUIRED <= set(row) for row in _blocked_audit(client))
+
+
+def test_b2_unit_find_protected_port() -> None:
+    assert devices.find_protected_port({"nested": {"port": 5000}}) == 5000
+    assert devices.find_protected_port({"boxes": [{"listen": 8020}]}) == 8020
+    assert devices.find_protected_port({"port": "5000"}) == 5000
+    assert devices.find_protected_port({"url": "http://127.0.0.1:8020/x"}) == 8020
+    assert devices.find_protected_port({"n": 5000}) == 5000
+    assert devices.find_protected_port({"ok": 22}) is None
+
+
+# --- B3 unicode / homoglyphs before unknown-target 422 ---------------------------------
+
+
+def test_b3_homoglyph_and_zero_width_protected_names_are_403(client: TestClient) -> None:
+    payloads = [
+        ("\u043epenvault", "stop"),  # Cyrillic o
+        ("\uff4f\uff50\uff45\uff4e\uff56\uff41\uff55\uff4c\uff54", "restart"),  # fullwidth
+        ("open\u200bvault", "stop"),
+        ("crew\u200b", "stop"),
+        ("netie-\u200bopenvault", "restart"),
+    ]
+    for tid, verb in payloads:
+        r = _create(client, extra={"target_id": tid, "action": verb})
+        assert r.status_code == 403, (tid, verb, r.text)
+        assert r.json()["detail"]["code"] == "refused"
+        assert r.status_code != 422
+    rows = _blocked_audit(client)
+    assert len(rows) >= len(payloads)
+    assert all(row.get("outcome") == "refused" for row in rows)
+    assert all(AUDIT_REQUIRED <= set(row) for row in rows)
+
+
+def test_b3_fold_text_nfkc_and_confusables() -> None:
+    assert devices.fold_text("ｏｐｅｎｖａｕｌｔ") == "openvault"
+    assert devices.fold_text("open\u200bvault") == "openvault"
+    assert devices.fold_text("\u043epenvault") == "openvault"
+    assert devices.fold_text("crew\u200b") == "crew"
+    why = devices.safety_refusal("\u043epenvault", "stop", {})
+    assert why and "protected" in why.lower()
+
+
+# --- B4 nested command and credential fields -------------------------------------------
+
+
+def test_b4_nested_command_and_credential_fields_are_422(client: TestClient) -> None:
+    cases = [
+        {"wrap": {"cmd": "reboot"}},
+        {"inner": {"command": "id"}},
+        {"x": {"shell": "bash"}},
+        {"x": {"script": "rm"}},
+        {"x": {"exec": "true"}},
+        {"items": [{"password": "hunter2"}]},
+        {"nested": {"token": "abc"}},
+        {"nested": {"secret": "abc"}},
+    ]
+    for params in cases:
+        r = _create(client, extra={"parameters": params})
+        assert r.status_code == 422, params
+        assert "hunter2" not in r.text
+        detail = r.json()["detail"]
+        text = detail if isinstance(detail, str) else str(detail)
+        assert "credential" in text.lower() or "command" in text.lower()
+
+
+# --- B5 SAFE_ID path traversal and origin pin ------------------------------------------
+
+
+def test_b5_safe_id_rejects_dot_segments_and_separators() -> None:
+    for bad in (".", "..", "../etc", "a/b", "a\\b", "a%2e", ".hidden", "ok.", "/abs"):
+        assert devices.safe_id(bad) is False, bad
+    assert devices.safe_id("box-1") is True
+    assert devices.safe_id("cnf_test1") is True
+    assert devices._fill_path("/crew/computers/{box}/shut", {"box": ".."}) is None
+    assert devices._fill_path("/crew/computers/{box}/shut", {"box": "a/b"}) is None
+    assert devices._fill_path("/crew/computers/{box}/shut", {"box": "box-1"}) == (
+        "/crew/computers/box-1/shut"
+    )
+
+
+def test_b5_origin_ok_pins_crew_and_refuses_openvault(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(devices.ENV_CREW, "http://127.0.0.1:8020")
+    assert devices._origin_ok("http://127.0.0.1:8020/crew/confirms/x") is None
+    assert devices._origin_ok("http://127.0.0.1:5000/api/healthz") is not None
+    assert devices._origin_ok("http://127.0.0.1:9/crew") is not None
+    assert devices._origin_ok("http://example.com/crew") is not None
+    monkeypatch.setenv(devices.ENV_CREW, "http://127.0.0.1:5000")
+    refused = devices._origin_ok("http://127.0.0.1:5000/crew/confirms/x")
+    assert refused is not None
+    assert "5000" in refused
+
+
+# --- B6 complete append-only audit -----------------------------------------------------
+
+
+def test_b6_audit_rows_have_required_fields_and_never_truncate(
+    client: TestClient, store: Path
+) -> None:
+    created = _create(client)
+    aid = created.json()["action"]["id"]
+    client.post(
+        f"/v1/devices/actions/{aid}/approve",
+        headers=_auth(),
+        json={"reason": "ok to run"},
+    )
+    other = _create(client, action="stop")
+    rid = other.json()["action"]["id"]
+    client.post(
+        f"/v1/devices/actions/{rid}/reject",
+        headers=_auth(),
+        json={"reason": "not now"},
+    )
+    _create(
+        client,
+        action="restart",
+        extra={"parameters": {"url": "http://127.0.0.1:5000"}},
+    )
+
+    def _flood(blob: dict[str, Any]) -> None:
+        for i in range(410):
+            devices._append_audit(
+                blob,
+                "blocked",
+                actor="owner",
+                target_id="openvault",
+                action="restart",
+                outcome="refused",
+                reason=f"flood-{i}",
+            )
+
+    devices.mutate(_flood)
+    raw = json.loads(store.read_text(encoding="utf-8"))
+    assert len(raw["audit"]) >= 410
+    assert raw["audit"][0]["reason"] != "flood-409"
+    assert any(row.get("reason") == "flood-0" for row in raw["audit"])
+    assert any(row.get("reason") == "flood-409" for row in raw["audit"])
+    for row in raw["audit"]:
+        assert AUDIT_REQUIRED <= set(row)
+        assert row["timestamp"]
+        assert row["actor"]
+    page = client.get("/v1/devices/audit", headers=_auth()).json()["audit"]
+    assert len(page) == devices.AUDIT_PAGE
+    events = {row["event"] for row in client.get("/v1/devices/audit", headers=_auth()).json()["audit"]}
+    # newest page is the flood of blocked rows
+    assert "blocked" in events

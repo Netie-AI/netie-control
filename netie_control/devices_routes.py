@@ -81,6 +81,10 @@ def v1_devices_reject(
 
 
 @router.get("/v1/devices/audit")
-def v1_devices_audit(request: Request) -> JSONResponse:
+def v1_devices_audit(
+    request: Request,
+    limit: int = Query(devices.AUDIT_PAGE, ge=1, le=devices.AUDIT_PAGE),
+    offset: int = Query(0, ge=0),
+) -> JSONResponse:
     devices.require_owner(request)
-    return _ok({"ok": True, "audit": devices.list_audit()})
+    return _ok({"ok": True, "audit": devices.list_audit(limit=limit, offset=offset)})

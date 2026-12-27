@@ -1,3 +1,13 @@
+## 2026-12-27 - Wave C1 review: PORT_MUTATE, unicode fold, nested rails, append-only audit
+
+B1: `stop`/`off`/`on`/`mutate`/`delete` (full PORT_MUTATE) refused for both
+`:5000` and `:8020`. B2: walk nested JSON for int/string ports and URLs.
+B3: NFKC + strip Cf/Cc/Mn + confusables before `safety_refusal`; protected
+names beat unknown-target 422. B4: recurse nested command/credential keys
+(422). B5: `SAFE_ID` has no dot segments; `_origin_ok` pins CREW_BASE_URL
+and always refuses port 5000. B6: every audit row has actor/target_id/
+action/timestamp/outcome/reason; store is append-only (page on read).
+
 ## 2026-12-27 - Wave C1 governed NAS and MSI PC approve/control
 
 `netie_control/devices.py` + `devices_routes.py` (new). Owner-only desk at

@@ -20,6 +20,7 @@ import os
 import re
 import secrets
 import threading
+import unicodedata
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -31,7 +32,6 @@ from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from netie_control.render import _css
-from netie_control.sources import LOOPBACK_HOSTS
 
 log = logging.getLogger("netie_control.devices")
 
@@ -51,7 +51,7 @@ PARAM_MAX = 24
 PARAM_VAL_MAX = 200
 RATIONALE_MAX = 500
 REASON_MAX = 400
-AUDIT_CAP = 400
+AUDIT_PAGE = 400
 ACTIONS_CAP = 200
 REDACTED = "[redacted]"
 NOT_A_PROXY = "Control only talks to the configured Crew origin (not an open proxy)"
@@ -66,11 +66,111 @@ STATE_BLOCKED = "blocked"
 
 ALLOWED_ACTIONS = frozenset({"status", "stop", "off", "on", "pause", "wake", "sleep", "restart"})
 SHELL_ACTIONS = frozenset({"shell", "exec", "cmd", "raw", "bash", "powershell", "run_command"})
-PROTECTED_TARGET_IDS = frozenset({"openvault", "netie-openvault", "crew", "netie-crew", "live-crew"})
+PROTECTED_TARGET_IDS = frozenset(
+    {
+        "openvault",
+        "netie-openvault",
+        "crew",
+        "netie-crew",
+        "netie-crew-app",
+        "live-crew",
+    }
+)
 PROTECTED_PORTS = frozenset({5000, 8020})
-PORT_MUTATE = frozenset({"restart", "reboot", "kill", "start", "stop", "shutdown", "off", "on"})
-SAFE_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+PORT_MUTATE = frozenset(
+    {
+        "restart",
+        "reboot",
+        "kill",
+        "start",
+        "shutdown",
+        "stop",
+        "off",
+        "on",
+        "mutate",
+        "delete",
+    }
+)
+COMMAND_KEYS = frozenset(
+    {
+        "cmd",
+        "command",
+        "shell",
+        "script",
+        "exec",
+        "execute",
+        "argv",
+        "raw",
+        "bash",
+        "powershell",
+        "run_command",
+    }
+)
+PORT_KEYS = frozenset(
+    {
+        "port",
+        "ports",
+        "listen",
+        "listen_port",
+        "host",
+        "url",
+        "uri",
+        "endpoint",
+        "origin",
+        "address",
+        "addr",
+        "target",
+        "dest",
+        "bind",
+        "base",
+        "base_url",
+        "href",
+        "link",
+        "service",
+        "upstream",
+    }
+)
+SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 PARAM_KEY = re.compile(r"^[A-Za-z0-9_]{1,40}$")
+# Cyrillic + Greek lookalikes used to hide protected names. NFKC handles fullwidth.
+_CONFUSABLES = str.maketrans(
+    {
+        "а": "a",
+        "А": "a",
+        "е": "e",
+        "Е": "e",
+        "о": "o",
+        "О": "o",
+        "р": "p",
+        "Р": "p",
+        "с": "c",
+        "С": "c",
+        "у": "y",
+        "У": "y",
+        "х": "x",
+        "Х": "x",
+        "м": "m",
+        "М": "m",
+        "г": "r",
+        "Г": "r",
+        "и": "u",
+        "И": "u",
+        "α": "a",
+        "Α": "a",
+        "ε": "e",
+        "Ε": "e",
+        "ο": "o",
+        "Ο": "o",
+        "ρ": "p",
+        "Ρ": "p",
+        "χ": "x",
+        "Χ": "x",
+        "υ": "y",
+        "Υ": "y",
+        "μ": "m",
+        "Μ": "m",
+    }
+)
 
 REGISTERED_TARGETS: tuple[dict[str, str], ...] = (
     {
@@ -184,6 +284,83 @@ _INLINE = re.compile(
 )
 
 
+def fold_text(value: Any) -> str:
+    """NFKC + strip format/control/marks + confusable map. Never ensure_ascii first."""
+    text = "" if value is None else str(value)
+    text = unicodedata.normalize("NFKC", text)
+    text = text.translate(_CONFUSABLES)
+    return "".join(ch for ch in text if unicodedata.category(ch) not in {"Cf", "Cc", "Mn"})
+
+
+def _as_port(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and value in PROTECTED_PORTS:
+        return value
+    if isinstance(value, float) and value.is_integer() and int(value) in PROTECTED_PORTS:
+        return int(value)
+    if isinstance(value, str):
+        folded = fold_text(value).strip()
+        if folded.isdigit():
+            n = int(folded)
+            if n in PROTECTED_PORTS:
+                return n
+    return None
+
+
+def _port_in_string(text: str) -> int | None:
+    folded = fold_text(text).lower()
+    for port in PROTECTED_PORTS:
+        if f":{port}" in folded:
+            return port
+        if re.search(rf"(?:^|[\s/=])port(?:\s*[:=]\s*|\s+){port}\b", folded):
+            return port
+        if re.search(rf"\bport\s*[:=]?\s*{port}\b", folded):
+            return port
+    return None
+
+
+def _portish_key(name: str) -> bool:
+    n = fold_text(name).lower().replace("-", "_")
+    return n in PORT_KEYS or n.endswith("_port")
+
+
+def find_protected_port(value: Any, *, key: str = "") -> int | None:
+    """Walk nested dicts/lists. Catch int 5000/8020, '5000' under port-like keys, URLs."""
+    if isinstance(value, dict):
+        for k, item in value.items():
+            found = find_protected_port(item, key=str(k))
+            if found is not None:
+                return found
+        return None
+    if isinstance(value, list):
+        for item in value:
+            found = find_protected_port(item, key=key)
+            if found is not None:
+                return found
+        return None
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return _as_port(value)
+    if isinstance(value, str):
+        found = _port_in_string(value)
+        if found is not None:
+            return found
+        if _portish_key(key):
+            return _as_port(value)
+    return None
+
+
+def safe_id(value: str) -> bool:
+    text = fold_text(value).strip()
+    if not text or any(ch in text for ch in "./\\%"):
+        return False
+    if text in {".", ".."}:
+        return False
+    return bool(SAFE_ID.match(text))
+
+
 def redact_text(value: Any) -> str:
     text = "" if value is None else str(value)
     text = _JWT.sub(REDACTED, text)
@@ -217,12 +394,10 @@ def redact_payload(value: Any) -> Any:
 
 
 def credential_field(name: str) -> bool:
-    n = name.lower().replace("-", "_")
-    if n in _SECRET_KEYS:
-        return True
-    if n.endswith(("_token", "_secret", "_key", "_cookie")):
-        return True
-    return n in {"cmd", "shell", "script", "argv", "command", "raw"}
+    n = fold_text(name).lower().replace("-", "_")
+    return n in _SECRET_KEYS or n in COMMAND_KEYS or n.endswith(
+        ("_token", "_secret", "_key", "_cookie")
+    )
 
 
 def admin_configured() -> str:
@@ -381,37 +556,47 @@ def resolve_target(raw: str) -> dict[str, str] | None:
     return None
 
 
-def _mentions_port(text: str, port: int) -> bool:
-    return bool(re.search(rf"(?::|port\s+|/|host\s+){port}\b", text, re.IGNORECASE)) or (
-        f":{port}" in text
-    )
+def _protected_name(tid: str) -> bool:
+    n = fold_text(tid).strip().lower().replace("_", "-")
+    if n in PROTECTED_TARGET_IDS:
+        return True
+    compact = n.replace("-", "")
+    return "openvault" in compact or compact in {
+        "crew",
+        "netiecrew",
+        "netiecrewapp",
+        "livecrew",
+    }
 
 
 def safety_refusal(target_id: str, action: str, parameters: dict[str, Any]) -> str | None:
     """None when the request may proceed. Otherwise an explicit refusal.
 
-    Never allow restarting netie-openvault (:5000) or live Crew (:8020).
+    Fold unicode before matching. Protected names beat unknown-target 422.
+    Never allow PORT_MUTATE against netie-openvault (:5000) or live Crew (:8020).
     Never run a raw command string.
     """
-    act = (action or "").strip().lower()
-    tid = (target_id or "").strip().lower()
-    blob = " ".join((tid, act, json.dumps(parameters, ensure_ascii=True, default=str))).lower()
+    act = fold_text(action or "").strip().lower()
+    tid = fold_text(target_id or "").strip().lower()
     if act in SHELL_ACTIONS or any(part in act for part in ("shell", "exec", "cmd")):
         return (
             "raw shell and exec are refused. Control never runs a command string. "
             "Governed actions are the allowlisted names only."
         )
-    if tid in PROTECTED_TARGET_IDS or "openvault" in tid or tid in {"crew", "netie-crew"}:
+    if _protected_name(tid):
         return (
             f"target {tid!r} is a protected estate service. Control will not act on "
             "netie-openvault (:5000) or live Crew (:8020)."
         )
-    if _mentions_port(blob, 5000) and act in PORT_MUTATE:
-        return (
-            "restart/control of netie-openvault (:5000) is refused. OpenVault stays "
-            "the only vault; Control does not start or kill it (R-0015)."
-        )
-    if _mentions_port(blob, 8020) and act in {"restart", "reboot", "kill", "start", "shutdown"}:
+    hit = find_protected_port(parameters)
+    if hit is None:
+        hit = _port_in_string(tid) or _port_in_string(act)
+    if hit in PROTECTED_PORTS and act in PORT_MUTATE:
+        if hit == 5000:
+            return (
+                "restart/control of netie-openvault (:5000) is refused. OpenVault stays "
+                "the only vault; Control does not start or kill it (R-0015)."
+            )
         return (
             "restart/control of live Crew (:8020) is refused. Converse stays Crew. "
             "Control does not start or kill it (R-0015)."
@@ -426,41 +611,64 @@ def safety_refusal(target_id: str, action: str, parameters: dict[str, Any]) -> s
     return None
 
 
+def _clean_value(val: Any, *, name: str) -> Any:
+    if isinstance(val, dict):
+        if len(val) > PARAM_MAX:
+            raise HTTPException(status_code=422, detail="too many parameters")
+        out: dict[str, Any] = {}
+        for key, item in val.items():
+            nested = fold_text(str(key)).strip()
+            if not PARAM_KEY.match(nested):
+                raise HTTPException(status_code=422, detail=f"parameter name refused: {key}")
+            if credential_field(nested):
+                raise HTTPException(
+                    status_code=422,
+                    detail="credential and command fields are refused. OpenVault holds keys.",
+                )
+            out[nested] = _clean_value(item, name=nested)
+        return out
+    if isinstance(val, list):
+        if len(val) > PARAM_MAX:
+            raise HTTPException(status_code=422, detail="too many parameters")
+        return [_clean_value(item, name=name) for item in val]
+    if isinstance(val, str):
+        if len(val) > PARAM_VAL_MAX:
+            raise HTTPException(status_code=422, detail=f"parameter {name} is too long")
+        if credential_field(val):
+            raise HTTPException(status_code=422, detail="parameter value looks like a command field")
+        return redact_payload(val)
+    if isinstance(val, (int, float, bool)) or val is None:
+        return val
+    return redact_payload(val)
+
+
 def _clean_parameters(raw: Any) -> dict[str, Any]:
     if raw is None:
         return {}
     if not isinstance(raw, dict):
         raise HTTPException(status_code=422, detail="parameters must be an object")
-    if len(raw) > PARAM_MAX:
-        raise HTTPException(status_code=422, detail="too many parameters")
-    out: dict[str, Any] = {}
-    for key, val in raw.items():
-        name = str(key)
-        if not PARAM_KEY.match(name):
-            raise HTTPException(status_code=422, detail=f"parameter name refused: {name}")
-        if credential_field(name):
-            raise HTTPException(
-                status_code=422,
-                detail="credential and command fields are refused. OpenVault holds keys.",
-            )
-        if isinstance(val, str) and len(val) > PARAM_VAL_MAX:
-            raise HTTPException(status_code=422, detail=f"parameter {name} is too long")
-        if isinstance(val, str) and credential_field(val):
-            raise HTTPException(status_code=422, detail="parameter value looks like a command field")
-        out[name] = redact_payload(val)
-    return out
+    cleaned = _clean_value(raw, name="parameters")
+    if not isinstance(cleaned, dict):
+        raise HTTPException(status_code=422, detail="parameters must be an object")
+    return cleaned
 
 
 def _append_audit(blob: dict[str, Any], event: str, **fields: Any) -> dict[str, Any]:
+    """Append-only. Never truncate. Every row carries the six required fields."""
+    ts = utc_now()
     row = {
         "id": new_id("aud"),
-        "at": utc_now(),
         "event": event,
+        "actor": str(fields.pop("actor", "") or ""),
+        "target_id": str(fields.pop("target_id", "") or ""),
+        "action": str(fields.pop("action", "") or ""),
+        "timestamp": ts,
+        "at": ts,
+        "outcome": str(fields.pop("outcome", "") or ""),
+        "reason": redact_text(fields.pop("reason", "") or ""),
         **redact_payload(fields),
     }
     blob["audit"].append(row)
-    if len(blob["audit"]) > AUDIT_CAP:
-        blob["audit"] = blob["audit"][-AUDIT_CAP:]
     return row
 
 
@@ -490,25 +698,39 @@ def _public_action(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _origin_ok(url: str) -> str | None:
-    """None when url may be used. Otherwise a refusal. No socket."""
+    """None when url may be used. Otherwise a refusal. No socket.
+
+    Pinned to CREW_BASE_URL scheme+host+port. OpenVault :5000 is always refused,
+    including when CREW_BASE_URL is mis-set to that origin.
+    """
     parsed = urlparse(url)
     if "@" in parsed.netloc:
         return USERINFO
-    host = (parsed.hostname or "").lower()
     if parsed.scheme not in {"http", "https"}:
         return NOT_A_PROXY
-    if host in LOOPBACK_HOSTS:
-        return None
+    host = (parsed.hostname or "").lower()
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    if port == 5000:
+        return (
+            "OpenVault (:5000) is refused. Control does not proxy to the vault "
+            "even when CREW_BASE_URL is mis-set."
+        )
     base = crew_base_url()
     if not base:
         return NOT_A_PROXY
     want = urlparse(base)
-    if (
-        parsed.scheme == want.scheme
-        and (parsed.hostname or "").lower() == (want.hostname or "").lower()
-        and (parsed.port or (443 if parsed.scheme == "https" else 80))
-        == (want.port or (443 if want.scheme == "https" else 80))
-    ):
+    if "@" in want.netloc:
+        return USERINFO
+    if want.scheme not in {"http", "https"}:
+        return NOT_A_PROXY
+    want_host = (want.hostname or "").lower()
+    want_port = want.port or (443 if want.scheme == "https" else 80)
+    if want_port == 5000:
+        return (
+            "CREW_BASE_URL points at OpenVault (:5000). Refused. "
+            "Control does not treat the vault as Crew."
+        )
+    if parsed.scheme == want.scheme and host == want_host and port == want_port:
         return None
     return NOT_A_PROXY
 
@@ -567,7 +789,7 @@ def _fill_path(template: str, parameters: dict[str, Any]) -> str | None:
     def repl(match: re.Match[str]) -> str:
         key = match.group(1)
         val = str(parameters.get(key) or "")
-        if not SAFE_ID.match(val):
+        if not safe_id(val):
             raise ValueError(key)
         return val
 
@@ -579,7 +801,7 @@ def _fill_path(template: str, parameters: dict[str, Any]) -> str | None:
 
 def _crew_confirm_url(confirm_id: str) -> str:
     base = crew_base_url()
-    if not base or not SAFE_ID.match(confirm_id):
+    if not base or not safe_id(confirm_id):
         return ""
     return f"{base}/crew/confirms/{confirm_id}"
 
@@ -602,7 +824,7 @@ def _forward_create_confirm(row: dict[str, Any]) -> None:
             "source": "netie-control",
         },
     )
-    if status in {200, 201} and isinstance(data, dict) and SAFE_ID.match(str(data.get("id") or "")):
+    if status in {200, 201} and isinstance(data, dict) and safe_id(str(data.get("id") or "")):
         cid = str(data["id"])
         row["crew_confirm_id"] = cid
         row["crew_confirm_url"] = _crew_confirm_url(cid)
@@ -736,23 +958,35 @@ def list_actions(*, state: str = "") -> list[dict[str, Any]]:
     return read_only(_go)
 
 
-def list_audit() -> list[dict[str, Any]]:
+def list_audit(*, limit: int = AUDIT_PAGE, offset: int = 0) -> list[dict[str, Any]]:
+    """Newest first. Store stays append-only; this only pages the read."""
+    try:
+        lim = max(1, min(int(limit or AUDIT_PAGE), AUDIT_PAGE))
+    except (TypeError, ValueError):
+        lim = AUDIT_PAGE
+    try:
+        off = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        off = 0
+
     def _go(blob: dict[str, Any]) -> list[dict[str, Any]]:
-        return list(reversed([redact_payload(r) for r in blob["audit"] if isinstance(r, dict)]))[
-            :AUDIT_CAP
-        ]
+        rows = list(reversed([redact_payload(r) for r in blob["audit"] if isinstance(r, dict)]))
+        return rows[off : off + lim]
 
     return read_only(_go)
 
 
 def create_action(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
-    target = resolve_target(str(payload.get("target_id") or payload.get("target") or ""))
-    action = str(payload.get("action") or payload.get("action_name") or "").strip().lower()
+    raw_target = str(payload.get("target_id") or payload.get("target") or "")
+    raw_action = str(payload.get("action") or payload.get("action_name") or "")
+    target_key = fold_text(raw_target).strip().lower()
+    action = fold_text(raw_action).strip().lower()
+    target = resolve_target(target_key)
     requested_by = redact_text(payload.get("requested_by") or actor)[:80]
     rationale = redact_text(payload.get("rationale") or "")[:RATIONALE_MAX]
     parameters = _clean_parameters(payload.get("parameters"))
-    tid = str((target or {}).get("id") or payload.get("target_id") or "")
-    why = safety_refusal(tid or str(payload.get("target_id") or ""), action, parameters)
+    tid = str((target or {}).get("id") or target_key)
+    why = safety_refusal(tid or target_key, action, parameters)
     if why:
         log_blocked(tid, action, why, actor)
 
@@ -761,8 +995,9 @@ def create_action(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
                 blob,
                 "blocked",
                 actor=actor,
-                target_id=tid,
+                target_id=tid or target_key,
                 action=action,
+                outcome="refused",
                 reason=why,
             )
             return {"ok": False, "code": "refused", "reason": why}
@@ -797,7 +1032,7 @@ def create_action(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
             "crew_status": "",
             "crew_detail": "",
         }
-        if row["crew_confirm_id"] and not SAFE_ID.match(row["crew_confirm_id"]):
+        if row["crew_confirm_id"] and not safe_id(row["crew_confirm_id"]):
             raise HTTPException(status_code=422, detail="crew_confirm_id is not a safe id")
         if row["crew_confirm_id"]:
             row["crew_confirm_url"] = _crew_confirm_url(row["crew_confirm_id"])
@@ -815,6 +1050,8 @@ def create_action(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
             action_id=row["id"],
             target_id=row["target_id"],
             action=action,
+            outcome=STATE_PENDING,
+            reason=rationale,
             state=STATE_PENDING,
             crew_status=row["crew_status"],
         )
@@ -850,6 +1087,9 @@ def decide_action(
                 "blocked",
                 actor=actor,
                 action_id=action_id,
+                target_id=str(found.get("target_id") or ""),
+                action=str(found.get("action") or ""),
+                outcome="refused",
                 reason=why,
             )
             return {"_error": 403, "detail": {"ok": False, "code": "refused", "reason": why}}
@@ -869,6 +1109,10 @@ def decide_action(
                     "approve_idempotent",
                     actor=actor,
                     action_id=action_id,
+                    target_id=str(found.get("target_id") or ""),
+                    action=str(found.get("action") or ""),
+                    outcome="idempotent",
+                    reason=reason_s,
                     state=current,
                 )
                 return {**_public_action(found), "idempotent": True}
@@ -878,6 +1122,10 @@ def decide_action(
                     "reject_idempotent",
                     actor=actor,
                     action_id=action_id,
+                    target_id=str(found.get("target_id") or ""),
+                    action=str(found.get("action") or ""),
+                    outcome="idempotent",
+                    reason=reason_s,
                     state=current,
                 )
                 return {**_public_action(found), "idempotent": True}
@@ -891,6 +1139,9 @@ def decide_action(
                 "approved" if approved else "rejected",
                 actor=actor,
                 action_id=action_id,
+                target_id=str(found.get("target_id") or ""),
+                action=str(found.get("action") or ""),
+                outcome=want,
                 reason=reason_s,
             )
         if approved and not found.get("execution_done"):
@@ -904,6 +1155,10 @@ def decide_action(
                 "executed",
                 actor=actor,
                 action_id=action_id,
+                target_id=str(found.get("target_id") or ""),
+                action=str(found.get("action") or ""),
+                outcome=STATE_COMPLETED,
+                reason=reason_s,
                 crew_status=found.get("crew_status"),
                 crew_detail=found.get("crew_detail"),
             )
@@ -1079,7 +1334,7 @@ Does not restart OpenVault or live Crew. Does not copy CRM, feed, or chat.</foot
     }}
     var html = "<table><tr><th>at</th><th>event</th><th>action</th><th>reason</th></tr>";
     rows.slice(0, 40).forEach(function (r) {{
-      html += "<tr><td>" + esc(r.at) + "</td><td>" + esc(r.event) + "</td><td>"
+      html += "<tr><td>" + esc(r.timestamp || r.at) + "</td><td>" + esc(r.event) + "</td><td>"
         + esc(r.action_id || r.action || "") + "</td><td>" + esc(r.reason || r.crew_detail || "")
         + "</td></tr>";
     }});
