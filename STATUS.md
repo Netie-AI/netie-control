@@ -31,8 +31,9 @@ python -m pytest D:\NetieControl\tests -q
 | Shared reads | N tabs = 1 gh scan (10s TTL) / 1 gate run / 1 CLAIMS read. `age_s` named. Unread never kept. Load test: 40 tabs = 4 gh calls |
 | Image (1.1) | `Dockerfile` 2-stage, digest-pinned, UID/GID 1200. CI `image-smoke` builds + smokes, hardened too. Not published (1.2) |
 | Access guard (3.1) | Cloudflare Access JWT check, default OFF. On only with both `CF_ACCESS_*` env. Not enabled anywhere |
-| HTTP | gzip (GET / 72 KB -> 17 KB). `/` and `/v1/*` `Cache-Control: no-store` |
+| HTTP | gzip (GET / 72 KB -> 17 KB). `/` `/admin` `/v1/*` `/api/agent-feed*` `Cache-Control: no-store` |
 | Wave B1 | Admin CRM `/admin` (bearer). LLM routing display. OpenVault sole vault. AirGPT is a user tile |
+| Wave B2 feed | `GET /api/agent-feed` + SSE. Crew/DMS allowlist. Redact. Partial + unread badges. No approve |
 
 ## Open next
 

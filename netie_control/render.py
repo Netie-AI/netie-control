@@ -1246,6 +1246,7 @@ def _strip(state: dict[str, Any]) -> str:
             attrs=' target="_blank" rel="noopener"',
         )
         + _strip_cell("#sidecar", sidecar_ok, "up" if sidecar_up else "down", "sidecar", cell_id="stripSidecar")
+        + _strip_cell("#feed", False, "unread", "approvals", cell_id="stripFeed")
         + "</div>"
     )
 
@@ -1288,6 +1289,41 @@ def _reading_n(reading: dict[str, Any], *keys: str) -> str:
         if isinstance(rows, list):
             return str(len(rows))
     return "unread"
+
+
+def _agent_feed_panel() -> str:
+    """First paint is a named absence. JS fills from GET /api/agent-feed (SSE + poll)."""
+    return (
+        '<div class="panel" id="feed"><h2>Live Agent Activity '
+        '<span class="count" id="feedCount">unread</span></h2>'
+        '<p class="absent">Read-only preview. Control does not approve. '
+        "Approve/control stays Wave C1. POST /v1/run stays 405. "
+        "Custody is OpenVault.</p>"
+        '<div class="feed-toolbar" id="feedToolbar">'
+        '<label>Source <select id="feedSource" aria-label="Filter by source">'
+        '<option value="">all</option>'
+        '<option value="crew">crew</option>'
+        '<option value="dms">dms</option>'
+        "</select></label>"
+        '<label>Status <select id="feedStatus" aria-label="Filter by status">'
+        '<option value="">all</option>'
+        '<option value="running">running</option>'
+        '<option value="pending">pending</option>'
+        '<option value="ok">ok</option>'
+        '<option value="unread">unread</option>'
+        "</select></label>"
+        '<span class="feed-pending" id="feedPending">pending approvals unread '
+        "(read-only)</span>"
+        '<span class="coord-chips" id="feedHealth" aria-label="Feed source health"></span>'
+        "</div>"
+        '<div id="feedBody">'
+        '<ol class="steps">'
+        '<li class="absent">Live feed not yet. GET /api/agent-feed.</li>'
+        '<li class="absent">Source: <code>/api/agent-feed</code></li>'
+        "<li>Read-only preview. Control does not approve. "
+        "Approve stays Wave C1. POST /v1/run stays 405.</li>"
+        "</ol></div></div>"
+    )
 
 
 def _howto(contract: dict[str, Any]) -> str:
@@ -1388,6 +1424,7 @@ def render_page(state: dict[str, Any]) -> str:
 {_rail_agents(state)}
 <nav>
 <a href="#pickup">Pickup</a>
+<a href="#feed">Live agents</a>
 <a href="#coordinate">Coordinate</a>
 <a href="#you">YOU</a>
 <a href="#board">Board</a>
@@ -1434,6 +1471,7 @@ No Paperclip brand. No Plane source. No third orchestrator.</p>
 </div>
 {_workers_chips(state.get("coordinate") or {{}})}
 {_strip(state)}
+{_agent_feed_panel()}
 <div class="hero" id="hero">
 {_panel("Cortex internals", state.get("cortex") or {{}}, _cortex_body, "", "cortex")}
 {_panel("OpenVault / FreeRoute liveness", state.get("openvault") or {{}}, _openvault_body, "", "vault")}
@@ -1470,6 +1508,8 @@ Control <code>GET /v1/sidecar</code> is sidecar :8023 health.
 <code>GET /v1/launchers</code> lists cwd and argv. P-CTL-2 does not execute.
 Control <code>GET /v1/fleet</code> is CLAIMS seats. <code>GET /v1/pickup</code> is unseated work. Control does not assign.
 <code>GET /v1/ops</code> polls board + fleet + pickup every 15s. Display only.
+<code>GET /api/agent-feed</code> is the live agent timeline. SSE at
+<code>/api/agent-feed/stream</code>. Display only. Control does not approve.
 Skill chest is Netie-KB <code>:8030</code>. Custody is OpenVault, never this shell.{_build_line(state.get("build"))}</footer>
 </main>
 <aside class="inspector">
@@ -1509,7 +1549,7 @@ the founder's desktop software (R-0015).</p></div>
 </div>
 <script>
 (function () {{
-    const ids = ["pickup","coordinate","you","board","fleet","runtime","cortex","vault","ship","crew","tools","sidecar","plans","prompts","fetch","kb","gate"];
+    const ids = ["pickup","feed","coordinate","you","board","fleet","runtime","cortex","vault","ship","crew","tools","sidecar","plans","prompts","fetch","kb","gate"];
   function show(id, scroll) {{
     const target = ids.includes(id) ? id : "pickup";
     document.querySelectorAll(".stage .panel").forEach(function (p) {{
@@ -2088,6 +2128,161 @@ the founder's desktop software (R-0015).</p></div>
   tickCoordinate();
   setInterval(tickCoordinate, 15000);
   setInterval(tickOps, 15000);
+  function feedHealthHtml(sources) {{
+    sources = sources || [];
+    if (!sources.length) {{
+      return '<span class="absent">Feed sources unread. GET /api/agent-feed.</span>';
+    }}
+    return sources.map(function (row) {{
+      var state = row.state || (row.ok ? "ok" : "unread");
+      var live = (state === "ok") ? "live" : "down";
+      var title = (row.detail || "") + " " + (row.source || "");
+      return '<span class="coord-chip ' + live + '" title="' + esc(title)
+        + '"><span class="dot ' + live + '"></span>'
+        + esc(row.id || "source") + " " + esc(state) + "</span>";
+    }}).join("");
+  }}
+  function feedEventHtml(ev) {{
+    var tags = '<span class="tag">' + esc(ev.source) + "</span> "
+      + '<span class="tag">' + esc(ev.action) + "</span> ";
+    if (ev.status) tags += '<span class="tag">' + esc(ev.status) + "</span> ";
+    if (ev.needs_approval) tags += '<span class="tag blocked">needs approval</span> ';
+    var href = ev.link || "";
+    var open = href ? actBtns(href, "Open") : "";
+    return '<div class="work-row feed-row" data-source="' + esc(ev.source)
+      + '" data-status="' + esc(ev.status) + '"><code>'
+      + esc(ev.agent_or_space || ev.source) + '</code><span class="work-row__title">'
+      + esc(ev.summary || ev.action) + '</span><span class="tags">' + tags
+      + "</span>" + open
+      + '<span class="feed-ts">' + esc(ev.timestamp || "") + "</span></div>";
+  }}
+  function feedHtml(b) {{
+    if (!b || !b.ok) {{
+      var why = (b && b.detail) || "no live Crew or DMS this tick";
+      var src = (b && b.source) || "/api/agent-feed";
+      var health = (b && b.sources) ? ('<p>' + feedHealthHtml(b.sources) + "</p>") : "";
+      return '<ol class="steps">'
+        + '<li class="absent">Could not read this source: ' + esc(why) + "</li>"
+        + '<li class="absent">Source: <code>' + esc(src) + "</code></li>"
+        + "<li>Read-only preview. Control does not approve. "
+        + "Approve stays Wave C1. POST /v1/run stays 405.</li></ol>"
+        + health;
+    }}
+    var events = b.events || [];
+    var head = "<p>Live Crew + DMS timeline. Control does not approve. "
+      + "Pending approvals=" + esc(b.pending_approvals || 0)
+      + " (read-only). Wave C1 owns approve.</p>"
+      + '<p class="absent">' + esc(b.rule || "") + "</p>";
+    if (b.detail) {{
+      head += '<p class="absent">Partial: ' + esc(b.detail) + "</p>";
+    }}
+    if (!events.length) {{
+      return head + '<p class="absent">No agent events this tick (honest empty, not unread).</p>';
+    }}
+    return head + '<div class="work-list" id="feedList">'
+      + events.map(feedEventHtml).join("") + "</div>";
+  }}
+  var feedGen = 0;
+  var feedStream = null;
+  function feedSelectValue(id) {{
+    var el = document.getElementById(id);
+    return (el && el.value) ? String(el.value) : "";
+  }}
+  function applyFeedFilter(b) {{
+    var src = feedSelectValue("feedSource");
+    var st = feedSelectValue("feedStatus");
+    if (!b) return b;
+    var events = (b.events || []).filter(function (ev) {{
+      if (!ev) return false;
+      if (src && String(ev.source || "").toLowerCase() !== src.toLowerCase()) return false;
+      if (st && String(ev.status || "").toLowerCase() !== st.toLowerCase()) return false;
+      return true;
+    }});
+    var out = {{}};
+    Object.keys(b).forEach(function (k) {{ out[k] = b[k]; }});
+    out.events = events;
+    out.count = events.length;
+    out.pending_approvals = events.filter(function (ev) {{ return ev.needs_approval; }}).length;
+    out.filter = {{ source: src, status: st }};
+    return out;
+  }}
+  function paintFeed(b, gen) {{
+    if (typeof gen === "number" && gen !== feedGen) return;
+    b = applyFeedFilter(b);
+    var body = document.getElementById("feedBody");
+    var health = document.getElementById("feedHealth");
+    var pending = document.getElementById("feedPending");
+    var strip = document.getElementById("stripFeed");
+    var count = document.getElementById("feedCount");
+    if (body) body.innerHTML = feedHtml(b);
+    if (health) health.innerHTML = feedHealthHtml((b && b.sources) || []);
+    var n = (b && typeof b.pending_approvals === "number") ? b.pending_approvals : "unread";
+    if (pending) pending.textContent = "pending approvals " + n + " (read-only)";
+    if (strip) strip.textContent = String(n);
+    var cell = strip && strip.closest(".strip__cell");
+    if (cell) {{
+      if (b && b.ok) cell.classList.remove("is-absent");
+      else cell.classList.add("is-absent");
+    }}
+    if (count) {{
+      count.textContent = (b && b.ok && typeof b.count === "number") ? String(b.count) : "unread";
+    }}
+  }}
+  function feedUnread() {{
+    paintFeed({{ ok: false, detail: "GET /api/agent-feed unread", source: "/api/agent-feed" }}, feedGen);
+  }}
+  function feedQuery() {{
+    var src = feedSelectValue("feedSource");
+    var st = feedSelectValue("feedStatus");
+    var q = [];
+    if (src) q.push("source=" + encodeURIComponent(src));
+    if (st) q.push("status=" + encodeURIComponent(st));
+    return q.length ? ("?" + q.join("&")) : "";
+  }}
+  function tickFeed() {{
+    var gen = feedGen;
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () {{ ctrl.abort(); }}, 2500);
+    fetch("/api/agent-feed" + feedQuery(), {{ signal: ctrl.signal }}).then(function (r) {{
+      if (!r.ok) throw new Error("unread " + r.status);
+      return r.json();
+    }}).then(function (b) {{ paintFeed(b, gen); }}).catch(function () {{
+      if (gen === feedGen) feedUnread();
+    }}).finally(function () {{ clearTimeout(timer); }});
+  }}
+  function startFeedStream() {{
+    var gen = feedGen;
+    if (typeof EventSource === "undefined") {{ tickFeed(); return; }}
+    try {{
+      if (feedStream) {{ feedStream.close(); feedStream = null; }}
+      feedStream = new EventSource("/api/agent-feed/stream" + feedQuery());
+      feedStream.addEventListener("feed", function (ev) {{
+        if (gen !== feedGen) return;
+        try {{ paintFeed(JSON.parse(ev.data), gen); }} catch (e) {{
+          if (gen === feedGen) feedUnread();
+        }}
+      }});
+      feedStream.onerror = function () {{
+        if (gen !== feedGen) return;
+        if (feedStream) feedStream.close();
+        feedStream = null;
+        tickFeed();
+      }};
+    }} catch (e) {{ tickFeed(); }}
+  }}
+  function onFeedFilterChange() {{
+    feedGen += 1;
+    startFeedStream();
+    tickFeed();
+  }}
+  var feedSource = document.getElementById("feedSource");
+  var feedStatus = document.getElementById("feedStatus");
+  if (feedSource) feedSource.addEventListener("change", onFeedFilterChange);
+  if (feedStatus) feedStatus.addEventListener("change", onFeedFilterChange);
+  startFeedStream();
+  setInterval(function () {{
+    if (!feedStream) tickFeed();
+  }}, 5000);
 }})();
 </script>
 </body></html>"""

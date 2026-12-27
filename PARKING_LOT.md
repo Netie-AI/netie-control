@@ -58,6 +58,9 @@ Wave B1 must not create `netie_control/agent_feed.py`. That file is reserved.
 **Unlock:** Wave B1 Admin CRM + LLM routing is on main. Wave B2 then adds the
 agent feed module in that path only.
 
+**2026-12-27:** Unlocked. Wave B1 is on main. Wave B2 `agent_feed.py` is this
+branch. Approve/control remains parked as Wave C1 below.
+
 ## P-CTL-4 - the estate gate is run as a subprocess
 
 `sources.estate_gate()` shells out to `estate_gate.py` in `D:\Netie`. That is a hard
@@ -65,3 +68,12 @@ path to another repo, and it means Control cannot run anywhere but this machine.
 
 **Unlock:** the gate published as a library or a service. Not urgent - Control is a
 local operator shell today and the coupling is honest rather than hidden.
+
+## P-CTL-5 - Wave C1 approve/control on the live agent feed
+
+Wave B2 shipped a read-only timeline (`GET /api/agent-feed`, SSE, desk panel).
+Pending-approval count is display. POST `/api/agent-feed` answers 405.
+
+**Unlock:** Wave C1 ticket names the principal that may approve, and OpenVault
+still holds every credential. Until then Control must not grow an approve
+button, a POST confirm, or a run write.

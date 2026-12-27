@@ -187,8 +187,16 @@ def test_admin_page_is_not_airgpt_and_desk_stays_form_free(client: TestClient) -
 
 
 def test_wave_b2_agent_feed_is_not_this_change() -> None:
+    """CRM and llm_routing stay feed-free. Wave B2 owns agent_feed.py."""
     pkg = Path(__file__).resolve().parents[1] / "netie_control"
-    assert not (pkg / "agent_feed.py").exists()
+    assert (pkg / "agent_feed.py").is_file()
+    assert (pkg / "agent_feed_routes.py").is_file()
+    crm_src = (pkg / "crm.py").read_text(encoding="utf-8")
+    llm_src = (pkg / "llm_routing.py").read_text(encoding="utf-8")
+    assert "/api/agent-feed" not in crm_src
+    assert "/api/agent-feed" not in llm_src
+    assert "collect_feed" not in crm_src
+    assert "collect_feed" not in llm_src
 
 
 def test_dms_host_unset_is_named_absence_not_invented(

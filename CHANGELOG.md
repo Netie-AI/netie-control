@@ -1,3 +1,22 @@
+## 2026-12-27 - Wave B2 live agent activity feed (read-only)
+
+`netie_control/agent_feed.py` + `agent_feed_routes.py`. Dedicated modules so
+Wave B1 `crm.py` / `llm_routing.py` stay untouched. `GET /api/agent-feed`
+JSON snapshot and `GET /api/agent-feed/stream` SSE, same AccessGuard as the
+rest of Control. Desk panel filters by source/status, EventSource with 5s
+poll fallback, pending-approvals count as read-only preview. Approve/control
+stays Wave C1 (POST on the feed is 405).
+
+Probes Crew `/crew/activity` `/crew/belt` `/crew/jobs` `/crew/runs` and, when
+`NETIE_DMS_URL` is set, DMS `/api/runs`. Origins from env bases + loopback.
+Query/body never pick a host. Userinfo refused and stripped. Feed probes use
+http.client so any 3xx is unread (loopback 302 to another port is not
+followed). Offline/timeout sources return a partial timeline plus an unread
+or unconfigured badge (R-0011). Token-shaped fields and inline
+api_key/password/AWS/Google/sk-/nvapi-/Slack/GitHub strings redacted. Filter
+change closes and reconnects EventSource; stale SSE frames are dropped.
+Four 405s unchanged.
+
 ## 2026-12-27 - Wave B1 security review: destinations, store mode, RMW lock
 
 Invite destinations allow only http(s), no userinfo, and loopback / `.ts.net` /
