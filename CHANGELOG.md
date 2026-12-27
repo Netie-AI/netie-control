@@ -1,3 +1,20 @@
+## 2026-12-27 - Wave C2 OpenVault policies, spend caps, NAS health
+
+Owner-only (`NETIE_CONTROL_ADMIN_TOKEN` + AccessGuard). Dedicated modules
+`llm_policy.py`, `nas_health.py`, `routers/ops_health.py`. Does not touch
+CRM, agent feed, agent chat, or Wave C1 approve.
+
+Per-app policy: `dms` / `crew` / `crew-preview` stay Claude-first with a
+configurable daily cap and fallback. `guest-trial` is Gemini-first with a
+hard daily/session cap so public guests cannot burn paid Claude credits.
+RUMA bind/select/probe is HTTP 403 and logged. `POST /api/ops/llm-probe`
+runs a lightweight OpenVault `/api/probe` (base `OPENVAULT_BASE_URL`) and
+returns provider/model/latency/status with no vault material.
+`GET /api/ops/nas-health` probes allowlisted `:8800` `:8310` `:8311`
+`:8320` `:5000/health` `:8020/health` (HTTP status, latency_ms,
+healthy/degraded/down). GET only; no restart of OpenVault or Crew.
+`/v1/route` `/v1/secrets` stay 405. Desk nav: Ops health.
+
 ## 2026-12-27 - Wave B3 review: fail-closed reads, corrupt 503s, link allowlist
 
 Reads on `/api/chat/*` now need the same bearer as writes when a chat token
