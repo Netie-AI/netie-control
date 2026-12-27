@@ -19,7 +19,7 @@ python -m pytest D:\NetieControl\tests -q
 | Cortex first page | GET loopback `/health` + activity + features in one pool (1.5s). Hero with OpenVault. Hung unread named |
 | OpenVault liveness | GET `/api/healthz` + `/api/usage` in parallel (1.5s). Display only. `priced=false` |
 | Crew conveyor | Display-only `/v1/belt`. Converse stays Crew. Hung `:8020` falls through to `:8023` |
-| CI | `ci.yml` ruff+pytest + `wheel` (build, clean install, boot, CSS + 405 probe). `board.yml` regex + hourly Pages |
+| CI | `ci.yml` ruff+pytest + `wheel` (build, clean install, boot, CSS + 405 probe). `board.yml` regex + hourly Pages. `supply-chain.yml` lock + OSV + gitleaks + Dockerfile USER |
 | Fleet / YOU | CLAIMS kanban + pads + RUNTIME. YOU HITL. HT1/HT2 HUMAN_STOP. `GET /v1/you` |
 | Pickup | Unseated CLAIMS first. Org board overlay 1.5s. No silent 40-cap. Display only |
 | Coordinate | Invoke map. `crew-bind` never green. Talk = `/crew/wakes`. Sidecar `:8023` |
@@ -31,6 +31,7 @@ python -m pytest D:\NetieControl\tests -q
 | Shared reads | N tabs = 1 gh scan (10s TTL) / 1 gate run / 1 CLAIMS read. `age_s` named. Unread never kept. Load test: 40 tabs = 4 gh calls |
 | Image (1.1) | `Dockerfile` 2-stage, digest-pinned, UID/GID 1200. CI `image-smoke` builds + smokes, hardened too. Not published (1.2) |
 | Access guard (3.1) | Cloudflare Access JWT check, default OFF. On only with both `CF_ACCESS_*` env. Not enabled anywhere |
+| Read auth | Beyond loopback: read/admin/agent bearer. Direct `127.0.0.1` open. Proxied peers fail closed |
 | HTTP | gzip (GET / 72 KB -> 17 KB). `/` `/admin` `/chat` `/devices` `/ops/health` `/v1/*` `/api/*` `Cache-Control: no-store` |
 | Wave B1 | Admin CRM `/admin` (bearer). LLM routing display. OpenVault sole vault. AirGPT is a user tile |
 | Wave B2 feed | `GET /api/agent-feed` + SSE. Crew/DMS allowlist. Redact. Partial + unread badges. No approve |

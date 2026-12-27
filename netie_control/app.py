@@ -34,6 +34,7 @@ from netie_control import (
     devices_routes,
     imprint,
     llm_routing,
+    read_auth,
     sources,
 )
 from netie_control.render import render_page
@@ -585,6 +586,9 @@ def create_app() -> FastAPI:
     app.add_middleware(_NoStore)
     # GET / is ~72 KB of HTML and every tab polls JSON; compress anything over 1 KB.
     app.add_middleware(GZipMiddleware, minimum_size=1024)
+    # ReadAuth is inner relative to AccessGuard. When Access is off it is the outer
+    # check: direct loopback stays open; everything else needs a bearer.
+    app.add_middleware(read_auth.ReadAuth)
     if access is not None:
         # Added last, so it is outermost: a denied request reaches no handler. Off means
         # not installed at all, so responses stay byte-identical to the unguarded app.

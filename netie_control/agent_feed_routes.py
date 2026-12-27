@@ -1,7 +1,8 @@
 """Read-only Live Agent Activity HTTP + SSE. Wave B2.
 
 Mounted by app.create_app. Same AccessGuard as the rest of Control when the
-guard is on. Display only. POST is not a write path.
+guard is on. Beyond loopback, same read bearer as the rest of Control.
+Display only. POST is not a write path.
 """
 
 from __future__ import annotations

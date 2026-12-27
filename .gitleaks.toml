@@ -1,0 +1,10 @@
+title = "netie-control"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Known test fixtures"
+paths = [
+  '''(^|/)tests/''',
+]

@@ -329,6 +329,12 @@ def agent_contract() -> dict[str, Any]:
             ],
             "admin_crm": "/admin",
             "admin_auth": "NETIE_CONTROL_ADMIN_TOKEN bearer; unset means CRM is off",
+            "read_auth": (
+                "Beyond direct loopback: NETIE_CONTROL_READ_TOKEN, "
+                "NETIE_CONTROL_ADMIN_TOKEN, or NETIE_CONTROL_AGENT_TOKEN bearer "
+                "(or Cloudflare Access JWT when both CF_ACCESS_* are set). "
+                "Direct 127.0.0.1 stays open."
+            ),
         },
         "rule": (
             "Every lane (Cursor, Claude Code, Grok Bot) reads Control before seating. "

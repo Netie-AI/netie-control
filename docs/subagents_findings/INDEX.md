@@ -2,6 +2,7 @@
 
 | Date | Name | Keywords | Path |
 |------|------|----------|------|
+| 2026-12-27 | read-auth | bearer, loopback, forwarded, ReadAuth, supply-chain | `2026-12-27_read_auth.md` |
 | 2026-12-27 | wave-c1-devices | devices, NAS, MSI, Crew confirms, approve, :5000, :8020 | `2026-12-27_wave-c1-devices.md` |
 | 2026-12-27 | wave-c2-ops-health | llm policy, spend cap, RUMA, NAS health, SSRF | `2026-12-27_wave-c2-ops-health.md` |
 | 2026-12-27 | wave-b3-agent-chat | chat, sse, redaction, 0o600, plane 4 | `2026-12-27_wave-b3-agent-chat.md` |
