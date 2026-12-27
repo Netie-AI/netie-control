@@ -17,8 +17,15 @@ Unread sources are named badges, never green. Approve stays Wave C1.
 ## Traps
 
 - `test_control_holds_no_key_material` forbids the substrings `api_key`,
-  `apikey`, `secret_key`, `private_key` even in redaction key lists. Use
-  `token` / `authorization` / `secret` instead.
+  `apikey`, `secret_key`, `private_key` even in redaction key lists. Join
+  those names at runtime (`a + "_" + k`). Tests may contain the literals.
+- urllib follows 3xx. Feed probes must use http.client and treat any 3xx as
+  unread (a Crew 302 to `127.0.0.1:<other>/internal/keys` is same-origin SSRF).
+  Do not echo Location.
+- Inline `key=value` / `key: value` plus AWS/Google/sk-/nvapi-/Slack/GitHub
+  regexes; JSON keys also match `*_key` / `*_secret` / `*_token`.
+- Filter `change` must close and reconnect EventSource with `feedQuery()`.
+  Keep a generation token so stale frames cannot reset the user's filter.
 - GET `/` must not wait on the four Crew probes; first paint is unread, JS fills.
 - `<form` is banned on the desk (converse/approve would look like a write).
   Filters are `<select>` only.

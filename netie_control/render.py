@@ -2181,7 +2181,33 @@ the founder's desktop software (R-0015).</p></div>
     return head + '<div class="work-list" id="feedList">'
       + events.map(feedEventHtml).join("") + "</div>";
   }}
-  function paintFeed(b) {{
+  var feedGen = 0;
+  var feedStream = null;
+  function feedSelectValue(id) {{
+    var el = document.getElementById(id);
+    return (el && el.value) ? String(el.value) : "";
+  }}
+  function applyFeedFilter(b) {{
+    var src = feedSelectValue("feedSource");
+    var st = feedSelectValue("feedStatus");
+    if (!b) return b;
+    var events = (b.events || []).filter(function (ev) {{
+      if (!ev) return false;
+      if (src && String(ev.source || "").toLowerCase() !== src.toLowerCase()) return false;
+      if (st && String(ev.status || "").toLowerCase() !== st.toLowerCase()) return false;
+      return true;
+    }});
+    var out = {{}};
+    Object.keys(b).forEach(function (k) {{ out[k] = b[k]; }});
+    out.events = events;
+    out.count = events.length;
+    out.pending_approvals = events.filter(function (ev) {{ return ev.needs_approval; }}).length;
+    out.filter = {{ source: src, status: st }};
+    return out;
+  }}
+  function paintFeed(b, gen) {{
+    if (typeof gen === "number" && gen !== feedGen) return;
+    b = applyFeedFilter(b);
     var body = document.getElementById("feedBody");
     var health = document.getElementById("feedHealth");
     var pending = document.getElementById("feedPending");
@@ -2202,45 +2228,56 @@ the founder's desktop software (R-0015).</p></div>
     }}
   }}
   function feedUnread() {{
-    paintFeed({{ ok: false, detail: "GET /api/agent-feed unread", source: "/api/agent-feed" }});
+    paintFeed({{ ok: false, detail: "GET /api/agent-feed unread", source: "/api/agent-feed" }}, feedGen);
   }}
   function feedQuery() {{
-    var src = (document.getElementById("feedSource") || {{}}).value || "";
-    var st = (document.getElementById("feedStatus") || {{}}).value || "";
+    var src = feedSelectValue("feedSource");
+    var st = feedSelectValue("feedStatus");
     var q = [];
     if (src) q.push("source=" + encodeURIComponent(src));
     if (st) q.push("status=" + encodeURIComponent(st));
     return q.length ? ("?" + q.join("&")) : "";
   }}
   function tickFeed() {{
+    var gen = feedGen;
     var ctrl = new AbortController();
     var timer = setTimeout(function () {{ ctrl.abort(); }}, 2500);
     fetch("/api/agent-feed" + feedQuery(), {{ signal: ctrl.signal }}).then(function (r) {{
       if (!r.ok) throw new Error("unread " + r.status);
       return r.json();
-    }}).then(paintFeed).catch(function () {{ feedUnread(); }})
-      .finally(function () {{ clearTimeout(timer); }});
+    }}).then(function (b) {{ paintFeed(b, gen); }}).catch(function () {{
+      if (gen === feedGen) feedUnread();
+    }}).finally(function () {{ clearTimeout(timer); }});
   }}
-  var feedSource = document.getElementById("feedSource");
-  var feedStatus = document.getElementById("feedStatus");
-  if (feedSource) feedSource.addEventListener("change", tickFeed);
-  if (feedStatus) feedStatus.addEventListener("change", tickFeed);
-  var feedStream = null;
   function startFeedStream() {{
+    var gen = feedGen;
     if (typeof EventSource === "undefined") {{ tickFeed(); return; }}
     try {{
-      if (feedStream) feedStream.close();
+      if (feedStream) {{ feedStream.close(); feedStream = null; }}
       feedStream = new EventSource("/api/agent-feed/stream" + feedQuery());
       feedStream.addEventListener("feed", function (ev) {{
-        try {{ paintFeed(JSON.parse(ev.data)); }} catch (e) {{ feedUnread(); }}
+        if (gen !== feedGen) return;
+        try {{ paintFeed(JSON.parse(ev.data), gen); }} catch (e) {{
+          if (gen === feedGen) feedUnread();
+        }}
       }});
       feedStream.onerror = function () {{
+        if (gen !== feedGen) return;
         if (feedStream) feedStream.close();
         feedStream = null;
         tickFeed();
       }};
     }} catch (e) {{ tickFeed(); }}
   }}
+  function onFeedFilterChange() {{
+    feedGen += 1;
+    startFeedStream();
+    tickFeed();
+  }}
+  var feedSource = document.getElementById("feedSource");
+  var feedStatus = document.getElementById("feedStatus");
+  if (feedSource) feedSource.addEventListener("change", onFeedFilterChange);
+  if (feedStatus) feedStatus.addEventListener("change", onFeedFilterChange);
   startFeedStream();
   setInterval(function () {{
     if (!feedStream) tickFeed();

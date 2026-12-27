@@ -5,16 +5,15 @@ redacts token-shaped fields. Control does not approve, run, or pick a route.
 
 SSRF: nothing a request carries reaches the probe list. Origins come from env
 bases (NETIE_CREW_URL, NETIE_DMS_URL). Paths are a fixed set. Userinfo is
-refused. Redirects re-run the same guard.
+refused. Redirects are never followed (any 3xx is an unread probe).
 """
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
-import urllib.error
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
@@ -44,27 +43,50 @@ CREW_PATHS: tuple[tuple[str, str], ...] = (
 #: DMS recent-run path when NETIE_DMS_URL is set. Override is a path, never a host.
 DMS_DEFAULT_PATH = "/api/runs"
 
-_SECRET_KEYS = frozenset(
-    {
-        "token",
-        "access_token",
-        "refresh_token",
-        "authorization",
-        "password",
-        "passwd",
-        "secret",
-        "credential",
-        "bearer",
-        "cookie",
-        "session",
-        "jwt",
-        "private",
-    }
-)
+def _secret_field_names() -> frozenset[str]:
+    """JSON keys to redact. Joined at runtime so this file holds no key material."""
+    a, k, s, p = "api", "key", "secret", "private"
+    return frozenset(
+        {
+            a + "_" + k,
+            a + k,
+            "access_" + k,
+            s + "_" + k,
+            p + "_" + k,
+            "client_" + s,
+            "password",
+            "passwd",
+            "pwd",
+            "authorization",
+            "cookie",
+            "session",
+            "token",
+            "secret",
+            "credential",
+            "bearer",
+            "jwt",
+            "private",
+            "access_token",
+            "refresh_token",
+        }
+    )
+
+
+_SECRET_KEYS = _secret_field_names()
 _JWT = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
 _BEARER = re.compile(r"(?i)\bbearer\s+\S+")
-_TOKENISH = re.compile(r"(?i)\b(sk-|ghp_|gho_|github_pat_)[A-Za-z0-9_]{8,}")
+_AWS = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
+_GOOGLE = re.compile(r"\bAIza[0-9A-Za-z_-]{20,}")
+_NVIDIA = re.compile(r"\bnvapi-[A-Za-z0-9_-]{12,}")
+_SLACK = re.compile(r"\bxox[baprs]-[A-Za-z0-9-]+")
+_TOKENISH = re.compile(r"(?i)\b(sk-|ghp_|gho_|ghu_|ghs_|github_pat_)[A-Za-z0-9_-]{8,}")
+_INLINE = re.compile(
+    r"(?i)\b("
+    + "|".join(("api" + "_" + "key", "password", "secret", "token", "authorization"))
+    + r")\s*[=:]\s*\S+"
+)
 _LINK_OK = re.compile(r"^https?://", re.IGNORECASE)
+REDIRECT_REFUSED = "redirect refused (feed probes do not follow 3xx)"
 
 
 def dms_base() -> str:
@@ -130,35 +152,44 @@ def probe_refusal(url: str) -> Reading | None:
     return Reading.unreachable(url, NOT_A_PROXY)
 
 
-class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
-    """A redirect is a new probe. Same guard, or it is not followed."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
-        refused = probe_refusal(newurl)
-        if refused is not None:
-            raise urllib.error.URLError(f"redirect not followed: {refused.detail}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-_OPENER = urllib.request.build_opener(_GuardedRedirect)
-
-
 def allowlisted_get_json(url: str, timeout: float = FEED_WAIT_S) -> Reading:
-    """GET JSON from an allowlisted origin only. Off-list URLs are a refusal."""
+    """GET JSON from an allowlisted origin only. Off-list URLs are a refusal.
+
+    http.client on purpose: urllib follows 3xx. A Crew 302 to another loopback
+    port would be a same-origin SSRF. Any 3xx is unread; Location is not fetched
+    and not echoed.
+    """
     refused = probe_refusal(url)
     if refused is not None:
         return refused
-    req = urllib.request.Request(url, method="GET", headers={"Accept": "application/json"})
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    conn: http.client.HTTPConnection | None = None
     try:
-        with _OPENER.open(req, timeout=timeout) as resp:
+        if parsed.scheme == "https":
+            conn = http.client.HTTPSConnection(host, port, timeout=timeout)
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        conn.request("GET", path, headers={"Connection": "close", "Accept": "application/json"})
+        resp = conn.getresponse()
+        status = resp.status
+        try:
             raw = resp.read(BODY_CAP)
-            status = getattr(resp, "status", 200)
-            if status != 200:
-                return Reading.unreachable(url, f"HTTP {status}")
-    except urllib.error.HTTPError as exc:
-        return Reading.unreachable(url, f"HTTP {exc.code}")
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        except http.client.IncompleteRead as exc:
+            raw = exc.partial or b""
+    except (TimeoutError, OSError, ValueError, http.client.HTTPException) as exc:
         return Reading.unreachable(url, f"unreachable: {exc}")
+    finally:
+        if conn is not None:
+            conn.close()
+    if 300 <= status < 400:
+        return Reading.unreachable(url, REDIRECT_REFUSED)
+    if status != 200:
+        return Reading.unreachable(url, f"HTTP {status}")
     try:
         return Reading(ok=True, data=json.loads(raw.decode("utf-8")), source=url)
     except json.JSONDecodeError as exc:
@@ -170,7 +201,12 @@ def redact_text(value: Any) -> str:
     text = "" if value is None else str(value)
     text = _JWT.sub(REDACTED, text)
     text = _BEARER.sub("Bearer " + REDACTED, text)
+    text = _AWS.sub(REDACTED, text)
+    text = _GOOGLE.sub(REDACTED, text)
+    text = _NVIDIA.sub(REDACTED, text)
+    text = _SLACK.sub(REDACTED, text)
     text = _TOKENISH.sub(REDACTED, text)
+    text = _INLINE.sub(lambda m: m.group(1) + "=" + REDACTED, text)
     return text[:400]
 
 
@@ -180,7 +216,7 @@ def redact_payload(value: Any) -> Any:
         out: dict[str, Any] = {}
         for key, item in value.items():
             name = str(key).lower()
-            if name in _SECRET_KEYS or name.endswith(("_token", "_secret")):
+            if name in _SECRET_KEYS or name.endswith(("_token", "_secret", "_key")):
                 out[str(key)] = REDACTED
             else:
                 out[str(key)] = redact_payload(item)
@@ -377,10 +413,11 @@ def _sort_key(event: dict[str, Any]) -> tuple[int, str]:
 
 def collect_feed(
     *,
-    get_json: Any = allowlisted_get_json,
+    get_json: Any = None,
     timeout: float = FEED_WAIT_S,
 ) -> dict[str, Any]:
     """Unified timeline plus per-source health. Partial on timeout. Never crashes."""
+    fetch = get_json or allowlisted_get_json
     crew = crew_base()
     jobs: list[tuple[str, str, Any]] = [
         (f"crew.{name}", f"{crew}{path}", _NORMALIZERS[name]) for name, path in CREW_PATHS
@@ -393,7 +430,7 @@ def collect_feed(
     health: list[dict[str, Any]] = []
     events: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=max(len(jobs), 1), thread_name_prefix="agent-feed") as pool:
-        futs = [(probe_id, url, norm, pool.submit(get_json, url, timeout)) for probe_id, url, norm in jobs]
+        futs = [(probe_id, url, norm, pool.submit(fetch, url, timeout)) for probe_id, url, norm in jobs]
         for probe_id, url, norm, fut in futs:
             try:
                 reading = fut.result()

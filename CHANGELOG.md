@@ -9,9 +9,12 @@ stays Wave C1 (POST on the feed is 405).
 
 Probes Crew `/crew/activity` `/crew/belt` `/crew/jobs` `/crew/runs` and, when
 `NETIE_DMS_URL` is set, DMS `/api/runs`. Origins from env bases + loopback.
-Query/body never pick a host. Userinfo refused and stripped. Redirects re-run
-the guard. Offline/timeout sources return a partial timeline plus an unread
-or unconfigured badge (R-0011). Token-shaped fields redacted. No keys.
+Query/body never pick a host. Userinfo refused and stripped. Feed probes use
+http.client so any 3xx is unread (loopback 302 to another port is not
+followed). Offline/timeout sources return a partial timeline plus an unread
+or unconfigured badge (R-0011). Token-shaped fields and inline
+api_key/password/AWS/Google/sk-/nvapi-/Slack/GitHub strings redacted. Filter
+change closes and reconnects EventSource; stale SSE frames are dropped.
 Four 405s unchanged.
 
 ## 2026-12-03 - Cloudflare Access JWT guard at the origin, default off (ticket 3.1)

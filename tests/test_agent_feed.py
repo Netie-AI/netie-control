@@ -82,6 +82,28 @@ def test_normalize_activity_jobs_runs_and_dms() -> None:
     assert dms[0]["action"] == "query"
 
 
+def test_secret_field_set_covers_review_names() -> None:
+    names = agent_feed._SECRET_KEYS
+    for name in (
+        "api_key",
+        "apikey",
+        "access_key",
+        "secret_key",
+        "private_key",
+        "password",
+        "passwd",
+        "pwd",
+        "authorization",
+        "cookie",
+        "session",
+        "token",
+        "secret",
+        "credential",
+        "client_secret",
+    ):
+        assert name in names, name
+
+
 def test_redaction_strips_tokens_and_secret_keys() -> None:
     payload = {
         "token": "ghp_LIVESECRETVALUE",
@@ -110,20 +132,22 @@ def test_redaction_strips_tokens_and_secret_keys() -> None:
     )
     assert "ghp_ABCDEFGHIJKLMNOP" not in events[0]["summary"]
     assert agent_feed.REDACTED in events[0]["summary"]
+    keyed = agent_feed.redact_payload({"api_key": "SUPERSECRET", "title": "ok"})
+    assert keyed["api_key"] == agent_feed.REDACTED
+    assert keyed["title"] == "ok"
+    inline = agent_feed.redact_text(
+        "api_key=SUPERSECRET password=hunter2 token: abc AKIAIOSFODNN7EXAMPLE"
+    )
+    assert "SUPERSECRET" not in inline
+    assert "hunter2" not in inline
+    assert "AKIAIOSFODNN7EXAMPLE" not in inline
+    assert agent_feed.REDACTED in inline
 
 
 def test_ssrf_allowlist_refuses_off_box_and_userinfo(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[str] = []
-
-    def boom(req: Any, timeout: float | None = None) -> None:
-        seen.append(getattr(req, "full_url", str(req)))
-        raise AssertionError("must not open a socket")
-
-    monkeypatch.setattr(agent_feed._OPENER, "open", boom)
     off = agent_feed.allowlisted_get_json("http://example.com/crew/activity")
     assert off.ok is False
     assert "allowlisted" in off.detail.lower() or "loopback" in off.detail.lower()
-    assert seen == []
     other_port = agent_feed.probe_refusal("http://10.0.0.5:8020/crew/activity")
     assert other_port is not None
     cred = agent_feed.probe_refusal("http://user:s3cret@127.0.0.1:8020/crew/activity")
@@ -172,6 +196,12 @@ def test_query_cannot_pick_probe_host(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "example.com" not in json.dumps(r.json())
 
 
+def _serve(handler: type[http.server.BaseHTTPRequestHandler]) -> tuple[http.server.HTTPServer, int]:
+    httpd = http.server.HTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd, int(httpd.server_address[1])
+
+
 def test_redirect_off_allowlist_is_not_followed() -> None:
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
@@ -182,19 +212,57 @@ def test_redirect_off_allowlist_is_not_followed() -> None:
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
-    httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-    port = httpd.server_address[1]
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
+    httpd, port = _serve(Handler)
     try:
         reading = agent_feed.allowlisted_get_json(f"http://127.0.0.1:{port}/crew/activity")
         assert reading.ok is False
         assert reading.data is None
-        why = (reading.detail or "").lower()
-        assert "redirect" in why or "unreachable" in why
+        assert reading.detail == agent_feed.REDIRECT_REFUSED
         assert "example.com" not in (reading.source or "")
+        assert "example.com" not in (reading.detail or "")
     finally:
         httpd.shutdown()
+
+
+def test_loopback_redirect_never_fetches_victim_keys() -> None:
+    """A 302 to 127.0.0.1:<other>/internal/keys must not be followed (same-origin SSRF)."""
+    victim_hits: list[str] = []
+
+    class Victim(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            victim_hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"keys":["leaked"]}')
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+    victim_httpd, victim_port = _serve(Victim)
+    location = f"http://127.0.0.1:{victim_port}/internal/keys"
+
+    class Stub(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(302)
+            self.send_header("Location", location)
+            self.end_headers()
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+    stub_httpd, stub_port = _serve(Stub)
+    try:
+        reading = agent_feed.allowlisted_get_json(f"http://127.0.0.1:{stub_port}/crew/activity")
+        assert reading.ok is False
+        assert reading.data is None
+        assert reading.detail == agent_feed.REDIRECT_REFUSED
+        assert victim_hits == []
+        assert "/internal/keys" not in (reading.detail or "")
+        assert "leaked" not in json.dumps(reading.to_dict())
+    finally:
+        stub_httpd.shutdown()
+        victim_httpd.shutdown()
 
 
 def test_offline_upstream_returns_partial_feed_and_unread_badge() -> None:
@@ -299,6 +367,99 @@ def test_sse_stream_emits_one_feed_event(client: TestClient, monkeypatch: pytest
     payload = json.loads(line[len("data: ") :])
     assert payload["display_only"] is True
     assert payload["events"][0]["agent_or_space"] == "Scout"
+
+
+_LEAKY_SUMMARY = (
+    "api_key=SUPERSECRET password=hunter2 ran with AKIAIOSFODNN7EXAMPLE"
+)
+
+
+def _leaky_get_json(url: str, timeout: float = 1.5) -> Reading:
+    if url.endswith("/crew/activity"):
+        return _ok(
+            {
+                "events": [
+                    {
+                        "agent": "Scout",
+                        "action": "run",
+                        "status": "running",
+                        "summary": _LEAKY_SUMMARY,
+                    }
+                ]
+            },
+            url,
+        )
+    return _unread(url, "stub")
+
+
+def test_http_and_sse_strip_inline_secrets(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(agent_feed, "allowlisted_get_json", _leaky_get_json)
+    snap = client.get("/api/agent-feed")
+    assert snap.status_code == 200
+    snap_text = snap.text
+    assert "SUPERSECRET" not in snap_text
+    assert "hunter2" not in snap_text
+    assert "AKIAIOSFODNN7EXAMPLE" not in snap_text
+    body = snap.json()
+    assert body["display_only"] is True
+    events = body.get("events") or []
+    assert events, "leaky crew activity must reach the snapshot so redaction is observable"
+    summaries = " ".join(str(ev.get("summary") or "") for ev in events)
+    assert agent_feed.REDACTED in summaries
+    with client.stream("GET", "/api/agent-feed/stream?once=true") as r:
+        assert r.status_code == 200
+        raw = b"".join(r.iter_bytes()).decode("utf-8")
+    assert "SUPERSECRET" not in raw
+    assert "hunter2" not in raw
+    assert "AKIAIOSFODNN7EXAMPLE" not in raw
+    assert "event: feed" in raw
+
+
+def test_feed_filter_change_reconnects_sse_and_guards_stale_frames(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = client.get("/").text
+    assert "function onFeedFilterChange" in page
+    assert "function applyFeedFilter" in page
+    assert "var feedGen = 0" in page
+    assert 'addEventListener("change", onFeedFilterChange)' in page
+    assert "feedGen += 1" in page
+    assert "startFeedStream()" in page
+    assert "if (feedStream) { feedStream.close(); feedStream = null; }" in page
+    assert 'new EventSource("/api/agent-feed/stream" + feedQuery())' in page
+    assert 'if (typeof gen === "number" && gen !== feedGen) return' in page
+    assert "if (gen !== feedGen) return" in page
+    assert page.count('addEventListener("change", tickFeed)') == 0
+    mixed = {
+        "ok": True,
+        "display_only": True,
+        "pending_approvals": 1,
+        "events": [
+            _ev(source="crew", status="running", summary="crew tick"),
+            _ev(source="dms", status="idle", summary="dms tick", needs_approval=True),
+        ],
+        "sources": [],
+        "count": 2,
+    }
+    monkeypatch.setattr(agent_feed, "collect_feed", lambda **k: mixed)
+    json_r = client.get("/api/agent-feed", params={"source": "crew", "status": "running"})
+    assert json_r.status_code == 200
+    json_body = json_r.json()
+    assert json_body["filter"] == {"source": "crew", "status": "running"}
+    assert json_body["count"] == 1
+    assert json_body["events"][0]["source"] == "crew"
+    assert json_body["events"][0]["status"] == "running"
+    with client.stream(
+        "GET", "/api/agent-feed/stream?source=crew&status=running&once=true"
+    ) as r:
+        assert r.status_code == 200
+        raw = b"".join(r.iter_bytes()).decode("utf-8")
+    line = next(ln for ln in raw.splitlines() if ln.startswith("data: "))
+    payload = json.loads(line[len("data: ") :])
+    assert payload["filter"] == {"source": "crew", "status": "running"}
+    assert payload["count"] == 1
+    assert all(ev["source"] == "crew" and ev["status"] == "running" for ev in payload["events"])
+    assert payload["pending_approvals"] == 0
 
 
 def test_page_has_live_feed_panel_sse_and_no_approve(client: TestClient) -> None:
