@@ -658,13 +658,25 @@ html, body { height: 100%; overflow: hidden; }
 }
 tr.is-hid, .is-hid { display: none !important; }
 
-html.admin-page, html.admin-page body {
+html.admin-page, html.admin-page body, html.devices-page, html.devices-page body {
   overflow: auto;
   height: auto;
 }
-html.admin-page .app { height: auto; min-height: 100vh; min-width: 0; }
-html.admin-page .stage { overflow: visible; }
-html.admin-page footer.legal { max-height: none; overflow: visible; }
+html.admin-page .app,
+html.devices-page .app { height: auto; min-height: 100vh; min-width: 0; }
+html.admin-page .stage,
+html.devices-page .stage { overflow: visible; }
+html.admin-page footer.legal,
+html.devices-page footer.legal { max-height: none; overflow: visible; }
+.devices-page .seat-card label { display: block; margin: 0.4rem 0; }
+.devices-page .seat-card input {
+  background: var(--rk-main);
+  color: var(--text);
+  border: 1px solid var(--rk-hairline);
+  border-radius: var(--radius-sm);
+  padding: 0.35rem 0.5rem;
+  margin-left: 0.35rem;
+}
 .crm-form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));

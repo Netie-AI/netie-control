@@ -1440,6 +1440,7 @@ def render_page(state: dict[str, Any]) -> str:
 <a href="/chat">Agent chat</a>
 <a href="#vault">OpenVault</a>
 <a href="/admin">Admin CRM</a>
+<a href="/devices">NAS / MSI PC</a>
 <a href="/ops/health">Ops health</a>
 <a href="#ship">Spaceship</a>
 <a href="#crew">Crew belt</a>
